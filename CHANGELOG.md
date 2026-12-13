@@ -2,6 +2,37 @@
 All notable changes to **LAPO (Local AI Project Orchestrator)** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ---
+## [1.4.9] - 2026-12-13
+### Added
+- **Provider-Neutral Compatibility & Endpoint Diagnostics Core (`lapo/adapters/provider_compat.py`, `lapo/models.py`):**
+  - Extended `RuntimeCapabilities` additively with `capability_methods` (`provider_declared`, `detected`, `verified`, `runtime_rejected`, `unknown`, `not_tested`) while maintaining 100% backward compatibility with `v1.4.8` serialized dicts.
+  - Added endpoint-aware HTTP error classification (`classify_endpoint_http_error`), RFC 7231 `Retry-After` parsing (`parse_retry_after_seconds`), narrow HTTP 400/422 optional-parameter rejection detection (`detect_rejected_optional_param`), centralized secret/URL redaction (`sanitize_url`, `redact_secrets`, `redact_credentials_for_journal`), and internal read-only `StrataAdapter.diagnose_endpoint(run_live_probe=False)`.
+- **Additive Usage Ledger Metadata (`lapo/core/usage_ledger.py`, `lapo/core/orchestrator.py`):** Added backward-compatible `sanitized_endpoint`, `provider_category` (`strata` / `local_openai_compatible` / `remote_openai_compatible`), `telemetry_status` (`available` / `not_applicable` / `unavailable` / `unsupported`), and categorized `provider_error_counts` to `usage.json`.
+- **v1.5.0 Architectural Proposal (`docs/v1.5.0-hybrid-routing-design.md`):** Documented the deferred design for Named Inference Profiles, `credential_ref` secret hygiene, phase-boundary hybrid routing, and public `lapo diagnose` CLI/GUI UX.
+- **Deterministic Offline Mock HTTP/SSE Regression Suites (`tests/test_v149_*.py`):** Added 35 new offline tests across `test_v149_provider_compat.py`, `test_v149_http_and_isolation.py`, `test_v149_sse_and_tools.py`, and `test_v149_security_and_ledger.py` (`255 passed` total).
+### Fixed
+- **Strict Strata Leakage Isolation (`lapo/adapters/strata_adapter.py`, `lapo/adapters/strata_capabilities.py`):**
+  - Stopped running local `strata` CLI inventory/version queries and Strata-only HTTP probes (`/props`, `/slots`, `/status`, `/tokenize`, `/metrics`, `/unload`) against remote HTTPS APIs and non-Strata local OpenAI-compatible servers (LM Studio, Bionic, Ollama, vLLM).
+  - Fixed `_detect_provider()` so generic `/props` servers are no longer misclassified as `strata` merely because `strata` CLI exists in local `PATH`.
+- **Endpoint-Aware HTTP Error Handling & Narrow Compatibility Retries (`lapo/adapters/strata_adapter.py`):**
+  - Fail fast with `NonRetryableAPIError` on deterministic HTTP `401`, `403`, `404`, `405`, and `501` responses from `/chat/completions` without wasting retry loops or issuing Strata recovery probes.
+  - Separated HTTP `404`/`405`/`501` on `/models` (`models_endpoint_unsupported`) from `/chat/completions` readiness so servers without `/models` remain usable when a model ID is configured.
+  - Respected HTTP `429` `Retry-After` headers (delta-seconds and HTTP-date) without firing extra `/status` or `/models` probes.
+  - Added single, logged compatibility retries on explicit HTTP `400`/`422` rejections of optional `stream_options`, `seed`, `reasoning_effort`, `reasoning_budget_tokens`, `max_tokens` -> `max_completion_tokens`, and `tools`/`tool_choice` fallback (strictly scoped to `tool_protocol="auto"` when text-tool support is enabled; never in strict `native` mode).
+- **SSE Streaming, Non-Streaming & Multi-Tool-Call Hardening (`lapo/adapters/strata_adapter.py`, `lapo/core/turn_executor.py`):**
+  - Distinguished legitimately completed streams from empty, malformed, mid-stream error (`data: {"error": ...}`), or prematurely truncated streams (no `finish_reason` and no `[DONE]`).
+  - Preserved independent identity for multiple streamed `tool_calls` even when `index` is omitted or reused across distinct tool-call IDs, normalized dict-typed `arguments` safely in both streaming/non-streaming responses and `turn_executor.py`, and handled mislabeled `Content-Type` SSE payloads.
+- **Targeted Credential Redaction (`lapo/core/recovery_manager.py`, `lapo/core/usage_ledger.py`, `lapo/config.py`):**
+  - Stripped URL `user:pass@` userinfo and sensitive query parameters (`api_key`, `key`, `token`, etc.) from `usage.json` and `RuntimeConfig.to_safe_dict()` (including proxy URLs).
+  - Redacted configured API keys, Bearer headers, and URL credentials in `journal.json` while strictly preserving ordinary conversation history, code, and tool outputs required for crash recovery.
+### Changed
+- **Provider-Neutral Wording Polish (`lapo/ui/main_window.py`, `lapo/cli_parser.py`, `lapo/cli_config.py`):** Updated Strata-only connection header and CLI help wording to reflect Local AI & OpenAI-compatible APIs without expanding public CLI/GUI surface area.
+### Verification & Evidence Classification
+- **Automated Offline Tests:** `255 passed` locally on Windows (Python 3.11; 220 baseline + 35 new deterministic mock HTTP/SSE, isolation, security, and proxy-routing tests) + isolated wheel build/install smoke test (`1.4.9`).
+- **Live Local OpenAI-Compatible Server Validation:** Verified live against local Bionic OpenAI-compatible server (`http://127.0.0.1:1234/v1`): discovered 10 API models with zero Strata CLI leakage and passed opt-in live streaming probe (`chat_completions=verified`, `streaming=verified`) on `qwen2.5-coder-7b-instruct@q8_0`.
+- **Live Remote HTTPS Proxy Routing Validation:** Verified live against `https://api.openai.com/v1` routed via primary proxy `192.168.1.3:38861` (with fallback `192.168.1.6:33877` verified reachable): confirmed clean `remote_openai_compatible` classification and immediate HTTP `401` fail-fast (`auth_rejected`) with zero Strata probes.
+- **Authenticated Cloud Completion & Live Strata Server:** Not performed live in this release (no cloud API key configured; local Strata server idle); full Strata/Qwen4/HotRod and cloud protocol coverage verified via deterministic offline unit & mock-server tests.
+---
 ## [1.4.8] - 2026-12-10
 ### Added
 - **Qwen4 Reasoning & Sampling Hardening (`lapo/adapters/strata_adapter.py`, `lapo/config.py`, `lapo/ui/settings_dialog.py`):**

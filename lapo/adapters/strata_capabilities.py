@@ -6,6 +6,9 @@ import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
 from lapo.models import (
+    CAPABILITY_METHOD_DETECTED,
+    CAPABILITY_METHOD_NOT_TESTED,
+    CAPABILITY_METHOD_PROVIDER_DECLARED,
     CAPABILITY_SUPPORTED,
     CAPABILITY_UNKNOWN,
     CAPABILITY_UNSUPPORTED,
@@ -118,8 +121,10 @@ def _detect_provider(
             return "strata"
         if "ollama" in blob:
             return "ollama"
-        if "lmstudio" in blob or "lm-studio" in blob:
+        if "lmstudio" in blob or "lm-studio" in blob or "organization_owner" in blob:
             return "lm_studio"
+        if "vllm" in blob:
+            return "vllm"
         if "llama.cpp" in blob or "llama-server" in blob:
             return "llama_cpp"
         eng = src.get("engine")
@@ -133,7 +138,8 @@ def _detect_provider(
         return "strata_hotrod" if ("residency" in metrics or "timeline" in metrics) else "strata"
     if isinstance(status, dict) and any(k in status for k in ("engine", "cache_max_tokens")):
         return "strata"
-    if cli_available and (isinstance(status, dict) or isinstance(props, dict)):
+    # Never classify a generic llama.cpp/LM Studio `/props` server as Strata solely because `strata` CLI is in PATH.
+    if cli_available and isinstance(status, dict):
         return "strata"
     return "openai_compatible" if (props or status or model_obj) else "unknown"
 def _detect_engine_family(
@@ -329,6 +335,7 @@ def inspect_runtime_capabilities(
     engine_version: Optional[str] = None,
     local_model_config: Optional[Dict[str, Any]] = None,
     metrics_fetch_diagnostic: Optional[Dict[str, Any]] = None,
+    models_endpoint_status: Optional[str] = None,
 ) -> Tuple[RuntimeCapabilities, bool, Optional[str]]:
     """
     Build normalized tri-state `RuntimeCapabilities`, plus `(api_ready, api_unavailable_reason)`.
@@ -338,6 +345,8 @@ def inspect_runtime_capabilities(
     - Never duplicate Strata's upstream `LOOP_READY` matrix.
     """
     provider = _detect_provider(props, status, model_obj, metrics, cli_available)
+    if provider == "unknown" and api_ok:
+        provider = "openai_compatible"
     merged_props = model_props if isinstance(model_props, dict) else props
     safe_local_cfg = local_model_config if (provider in ("strata", "strata_hotrod") and isinstance(model_obj, dict)) else None
     engine_family, fam_src = _detect_engine_family(merged_props, status, model_obj, metrics, safe_local_cfg)
@@ -388,23 +397,79 @@ def inspect_runtime_capabilities(
     api_unavailable_reason: Optional[str] = None
     if explicit_api_ready is False:
         api_ready = False
-        rc.set_capability("chat_completions", CAPABILITY_UNSUPPORTED, api_ready_src)
+        rc.set_capability(
+            "chat_completions",
+            CAPABILITY_UNSUPPORTED,
+            api_ready_src,
+            method=CAPABILITY_METHOD_PROVIDER_DECLARED,
+        )
         api_unavailable_reason = (
             f"API endpoint unavailable / not exposed by active engine ({api_ready_src})"
         )
     elif api_ok:
         api_ready = True
-        rc.set_capability("chat_completions", CAPABILITY_SUPPORTED, "/v1/models")
+        rc.set_capability(
+            "models_endpoint",
+            CAPABILITY_SUPPORTED,
+            "/v1/models",
+            method=CAPABILITY_METHOD_DETECTED,
+        )
+        rc.set_capability(
+            "chat_completions",
+            CAPABILITY_SUPPORTED,
+            "/v1/models",
+            method=CAPABILITY_METHOD_DETECTED,
+        )
+    elif models_endpoint_status == "unsupported":
+        # A 404/405/501 from /models does NOT prove /chat/completions is unavailable.
+        api_ready = True
+        rc.set_capability(
+            "models_endpoint",
+            CAPABILITY_UNSUPPORTED,
+            "/v1/models",
+            method=CAPABILITY_METHOD_DETECTED,
+        )
+        rc.set_capability(
+            "chat_completions",
+            CAPABILITY_UNKNOWN,
+            None,
+            method=CAPABILITY_METHOD_NOT_TESTED,
+        )
+    elif models_endpoint_status == "auth_rejected":
+        api_ready = False
+        rc.set_capability(
+            "models_endpoint",
+            CAPABILITY_UNKNOWN,
+            "/v1/models",
+            method=CAPABILITY_METHOD_DETECTED,
+        )
+        rc.set_capability(
+            "chat_completions",
+            CAPABILITY_UNKNOWN,
+            None,
+            method=CAPABILITY_METHOD_NOT_TESTED,
+        )
+        api_unavailable_reason = "Authentication rejected by endpoint (HTTP 401/403). Verify API key."
     else:
         api_ready = False
         if status is not None or installed_model_obj is not None:
-            rc.set_capability("chat_completions", CAPABILITY_UNSUPPORTED, "/v1/models")
+            rc.set_capability(
+                "chat_completions",
+                CAPABILITY_UNSUPPORTED,
+                "/v1/models",
+                method=CAPABILITY_METHOD_DETECTED,
+            )
             api_unavailable_reason = (
                 "API endpoint unavailable / not exposed: model/runtime detected, but "
                 "/v1/models did not expose an OpenAI-compatible serving endpoint"
             )
         else:
-            rc.set_capability("chat_completions", CAPABILITY_UNKNOWN, None)
+            rc.set_capability(
+                "chat_completions",
+                CAPABILITY_UNKNOWN,
+                None,
+                method=CAPABILITY_METHOD_NOT_TESTED,
+            )
     # Ordered authoritative sources for capability flags (exact selected model first)
     cap_sources: List[Tuple[str, Optional[Dict[str, Any]]]] = [
         ("/v1/models", model_obj),

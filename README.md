@@ -4,7 +4,7 @@
 
 <p align="center"><strong>Long-horizon, phase-gated autonomous coding orchestrator for local OpenAI-compatible LLMs</strong></p>
 
-<p align="center"><a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.8"><img src="https://img.shields.io/badge/Release-v1.4.8-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-220%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-0F766E?style=flat-square" alt="Interface" /></a></p>
+<p align="center"><a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.9"><img src="https://img.shields.io/badge/Release-v1.4.9-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-255%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-0F766E?style=flat-square" alt="Interface" /></a></p>
 
 <p align="center"><strong>English</strong> &nbsp;|&nbsp; <a href="README.fa.md"><strong>فارسی (Persian)</strong></a> &nbsp;|&nbsp; <a href="CHANGELOG.md"><strong>Changelog</strong></a></p>
 
@@ -32,6 +32,12 @@ Instead of letting a local model overwrite large files, drift out of context, or
 
 ---
 
+## What's New in v1.4.9
+- **Universal OpenAI-Compatible Transport & Strata Isolation:** Strict gating prevents local `strata` CLI queries and Strata-only HTTP probes (`/props`, `/slots`, `/status`, `/tokenize`, `/metrics`, `/unload`) from leaking onto remote cloud APIs or non-Strata local servers (LM Studio, Bionic, Ollama, vLLM).
+- **Endpoint-Aware HTTP Errors & Narrow Compatibility Retries:** Instant fail-fast on HTTP `401`/`403`/`404`/`405`/`501` for `/chat/completions`, clean handling of `/models` 404/405 without blocking chat execution, `Retry-After` backoff on HTTP `429` without extra probes, and single logged compatibility retries for explicitly rejected optional parameters (`stream_options`, `seed`, `reasoning_effort`, `reasoning_budget_tokens`, `max_tokens` -> `max_completion_tokens`, and `auto`-mode tool fallback).
+- **SSE & Multi-Tool-Call Hardening:** Detects mid-stream error payloads and truncated/empty SSE streams, preserves independent identity across multiple tool calls even without `index`, and handles dict-typed tool arguments safely across streaming, non-streaming, and `turn_executor.py`.
+- **Credential Redaction & Additive Telemetry:** Strips URL/proxy credentials from `usage.json` and exported configs, redacts credentials in `journal.json` while preserving full crash-recovery conversation history, and adds `provider_category`, `sanitized_endpoint`, `telemetry_status`, and `provider_error_counts` to `usage.json`.
+- **35 New Deterministic Mock HTTP/SSE Tests (`255 passed`):** Full offline coverage across provider compatibility, SSE edge cases, proxy routing, secret redaction, and `v1.4.8` backward compatibility, plus the deferred [`v1.5.0` Hybrid Routing design proposal](docs/v1.5.0-hybrid-routing-design.md).
 ## What's New in v1.4.8
 - **Qwen4 Reasoning & Sampling Correctness:** Rejects conflicting `reasoning_effort` + `reasoning_budget_tokens` combinations on verified Strata Qwen4 runtimes before sending HTTP requests, automatically skips built-in Qwen4 **Thinking-mode** sampling defaults when `reasoning_effort="none"` (while keeping explicit `sampling_overrides`), and rejects `NaN`/`Infinity`/boolean sampling overrides.
 - **Accurate `/metrics` Diagnostics (`unavailable` vs. `unsupported`):** Keeps `metrics_json="unknown"` when a Strata Desktop proxy returns HTML, empty bodies, invalid JSON, or network errors (reserving `unsupported` for confirmed non-HTML `404`/`405`/`501`), and records a sanitized `strata_metrics_fetch` diagnostic in `usage.json` and final reports.
@@ -167,7 +173,7 @@ cd LAPO---Local-Ai-Project-Orchestrator
 pip install -e .
 ```
 
-Or install a prebuilt `.whl` directly from [GitHub Releases](https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.8).
+Or install a prebuilt `.whl` directly from [GitHub Releases](https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.9).
 
 ### 2. Launch LAPO
 

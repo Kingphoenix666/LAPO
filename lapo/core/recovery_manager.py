@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from lapo.adapters.provider_compat import redact_credentials_for_journal
 from lapo.config import RuntimeConfig
 from lapo.core.file_lock_manager import FileLockManager
 from lapo.models import PhasePlan, atomic_write_json, read_json_safe
@@ -51,7 +52,8 @@ class RecoveryManager:
         return data if isinstance(data, dict) else None
 
     def save_journal(self, messages: List[Dict[str, Any]]) -> None:
-        atomic_write_json(self.config.journal_file, messages)
+        sanitized = redact_credentials_for_journal(messages, api_key=self.config.api_key)
+        atomic_write_json(self.config.journal_file, sanitized)
 
     def load_journal(self) -> Optional[List[Dict[str, Any]]]:
         data = read_json_safe(self.config.journal_file)

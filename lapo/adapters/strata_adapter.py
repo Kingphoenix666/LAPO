@@ -34,12 +34,27 @@ from lapo.events import EventBus, EventType
 VISION_AVAILABLE = "available"
 VISION_UNAVAILABLE = "unavailable"
 VISION_UNKNOWN = "unknown"
+from lapo.adapters.provider_compat import (
+    EndpointDiagnosticResult,
+    classify_endpoint_http_error,
+    classify_provider_category,
+    detect_rejected_optional_param,
+    is_strata_provider,
+    parse_retry_after_seconds,
+    redact_secrets,
+    sanitize_url,
+    should_probe_strata_endpoints,
+)
 from lapo.adapters.strata_capabilities import (
     inspect_runtime_capabilities,
     normalize_strata_metrics,
     parse_strata_scan_output,
 )
 from lapo.models import (
+    CAPABILITY_METHOD_DETECTED,
+    CAPABILITY_METHOD_NOT_TESTED,
+    CAPABILITY_METHOD_RUNTIME_REJECTED,
+    CAPABILITY_METHOD_VERIFIED,
     CAPABILITY_SUPPORTED,
     CAPABILITY_UNKNOWN,
     CAPABILITY_UNSUPPORTED,
@@ -63,10 +78,7 @@ def is_loopback_url(url: str) -> bool:
 
 
 def _sanitize_error(err: Exception, api_key: str) -> str:
-    text = str(err)
-    if api_key and len(api_key) >= 4:
-        text = text.replace(api_key, "***REDACTED***")
-    return text
+    return redact_secrets(str(err), api_key)
 
 
 def _resolve_cli_binary(name: str) -> Optional[str]:
@@ -217,7 +229,9 @@ _VISION_REJECTED_MARKERS = (
 class EngineTerminatedError(RuntimeError):
     """Raised when the inference engine has permanently terminated (e.g. Strata 0.1.67 3-crash cap)."""
 class NonRetryableAPIError(RuntimeError):
-    """Raised on deterministic HTTP 400/422 client errors that must not waste 5x20s retry loops."""
+    """Raised on deterministic HTTP 4xx client errors that must not waste retry loops."""
+class StreamProtocolError(requests.exceptions.ChunkedEncodingError):
+    """Raised when an SSE stream or JSON completion payload is truncated, malformed, or carries a transient error."""
 
 
 @dataclass
@@ -268,6 +282,9 @@ class StrataAdapter:
         self.vision_source: Optional[str] = None
         self.capabilities: RuntimeCapabilities = RuntimeCapabilities()
         self.last_normalized_metrics: Optional[Dict[str, Any]] = None
+        self.last_error_category: Optional[str] = None
+        self.last_models_http_status: Optional[int] = None
+        self.last_models_error_category: Optional[str] = None
 
     def _resolve_request_proxies(self) -> Tuple[Optional[Dict[str, Optional[str]]], str]:
         """
@@ -512,8 +529,12 @@ class StrataAdapter:
 
         return installed
 
-    def _query_api_models(self) -> Tuple[bool, Dict[str, Dict[str, Any]], Optional[str]]:
+    def _query_api_models_detailed(
+        self,
+    ) -> Tuple[bool, Dict[str, Dict[str, Any]], Optional[str], Optional[int], str]:
         url = f"{self.config.api_base_url}/models"
+        self.last_models_http_status = None
+        self.last_models_error_category = None
         try:
             resp = requests.get(
                 url,
@@ -521,7 +542,18 @@ class StrataAdapter:
                 proxies=self._proxies,
                 timeout=min(10, self.config.connect_timeout_s),
             )
-            resp.raise_for_status()
+            status_code = int(getattr(resp, "status_code", 0) or 0)
+            self.last_models_http_status = status_code or None
+            if status_code >= 400:
+                raw_body = getattr(resp, "content", b"") or b""
+                detail = redact_secrets(
+                    self._extract_http_error_detail(raw_body, status_code),
+                    self.config.api_key,
+                )
+                err_info = classify_endpoint_http_error("/v1/models", status_code, detail)
+                cat = err_info["category"]
+                self.last_models_error_category = cat
+                return False, {}, f"HTTP {status_code} ({cat}): {detail}", status_code, cat
             data = json.loads(resp.content.decode("utf-8", errors="replace"))
             model_list = data.get("data") or data.get("models") or []
             api_models: Dict[str, Dict[str, Any]] = {}
@@ -532,9 +564,31 @@ class StrataAdapter:
                         api_models[str(mid)] = item
                 elif isinstance(item, str) and item.strip():
                     api_models[item.strip()] = {}
-            return True, api_models, None
+            self.last_models_error_category = "ok"
+            return True, api_models, None, status_code or 200, "ok"
         except Exception as err:
-            return False, {}, _sanitize_error(err, self.config.api_key)
+            self.last_models_error_category = "unreachable"
+            return False, {}, _sanitize_error(err, self.config.api_key), None, "unreachable"
+    def _query_api_models(self) -> Tuple[bool, Dict[str, Dict[str, Any]], Optional[str]]:
+        ok, api_models, err, _status, _cat = self._query_api_models_detailed()
+        return ok, api_models, err
+    @staticmethod
+    def _api_models_look_non_strata(api_map: Dict[str, Dict[str, Any]]) -> bool:
+        if not api_map:
+            return False
+        non_strata_local_markers = ("lmstudio", "lm-studio", "organization_owner", "ollama", "vllm")
+        for mdata in api_map.values():
+            if not isinstance(mdata, dict):
+                continue
+            blob = " ".join(
+                str(mdata.get(k) or "")
+                for k in ("owned_by", "provider", "server", "engine", "engine_name")
+            ).lower()
+            if "strata" in blob or "hotrod" in blob:
+                return False
+            if any(m in blob for m in non_strata_local_markers):
+                return True
+        return False
 
     @staticmethod
     def _extract_context_from_model_obj(obj: Dict[str, Any]) -> Optional[int]:
@@ -701,8 +755,15 @@ class StrataAdapter:
         except Exception:
             return None
     def discover_models(self) -> Tuple[List[ModelInfo], Optional[str]]:
-        installed_map = self._query_strata_cli_installed_models()
         api_ok, api_map, api_err = self._query_api_models()
+        allow_local_strata = should_probe_strata_endpoints(
+            self.config.api_base_url,
+            route_api_via_proxy=bool(getattr(self.config, "route_api_via_proxy", False)),
+        )
+        if allow_local_strata and not (api_ok and self._api_models_look_non_strata(api_map)):
+            installed_map = self._query_strata_cli_installed_models()
+        else:
+            installed_map = {}
 
         results: List[ModelInfo] = []
         seen: set[str] = set()
@@ -853,71 +914,100 @@ class StrataAdapter:
             return "vision_rejected", detail
         return "bad_request", detail
     def inspect_server(self) -> ServerInspection:
-        metadata: Dict[str, Any] = {"api_route": self.api_route_summary}
+        metadata: Dict[str, Any] = {
+            "api_route": self.api_route_summary,
+            "sanitized_endpoint": sanitize_url(self.config.api_base_url),
+        }
         detected_ctx: Optional[int] = None
         reachable = False
-
-        for props_url in (f"{self.config.server_url}/props", f"{self.config.api_base_url}/props"):
-            props = self._safe_get_json(props_url)
-            if isinstance(props, dict):
-                reachable = True
-                metadata["props"] = props
-                gen_settings = props.get("default_generation_settings")
-                if isinstance(gen_settings, dict) and gen_settings.get("n_ctx"):
-                    try:
-                        val = int(gen_settings["n_ctx"])
-                        if val > 0:
-                            detected_ctx = val
-                    except (TypeError, ValueError):
-                        pass
-                if detected_ctx is None and props.get("n_ctx"):
-                    try:
-                        val = int(props["n_ctx"])
-                        if val > 0:
-                            detected_ctx = val
-                    except (TypeError, ValueError):
-                        pass
-                break
-
-        slots = self._safe_get_json(f"{self.config.server_url}/slots")
-        if isinstance(slots, list) and slots:
+        allow_local_probes = should_probe_strata_endpoints(
+            self.config.api_base_url,
+            route_api_via_proxy=bool(getattr(self.config, "route_api_via_proxy", False)),
+        )
+        # Query standard OpenAI-compatible /models first (via _query_api_models for full mock/subclass compatibility).
+        self.last_models_http_status = None
+        self.last_models_error_category = None
+        api_ok, api_map, api_err = self._query_api_models()
+        models_http_status = self.last_models_http_status
+        models_err_cat = self.last_models_error_category
+        if api_ok:
+            if models_http_status is None:
+                models_http_status = 200
+            if not models_err_cat:
+                models_err_cat = "ok"
+        elif not models_err_cat:
+            models_err_cat = "unreachable"
+        if models_http_status is not None:
             reachable = True
-            metadata["slots_count"] = len(slots)
-            if detected_ctx is None and isinstance(slots[0], dict) and slots[0].get("n_ctx"):
-                try:
-                    val = int(slots[0]["n_ctx"])
-                    if val > 0:
-                        detected_ctx = val
-                except (TypeError, ValueError):
-                    pass
-
+        metadata["models_endpoint_http_status"] = models_http_status
+        metadata["models_endpoint_category"] = models_err_cat
+        models_ep_status = "available" if api_ok else (
+            "unsupported" if models_err_cat == "models_endpoint_unsupported" else (
+                "auth_rejected" if models_err_cat in ("auth_rejected", "permission_denied") else (
+                    "unreachable" if models_err_cat == "unreachable" else "error"
+                )
+            )
+        )
+        metadata["models_endpoint_status"] = models_ep_status
         engine_version: Optional[str] = None
         status_obj: Optional[Dict[str, Any]] = None
-        for status_url in (f"{self.config.api_base_url}/status", f"{self.config.server_url}/status"):
-            st = self._safe_get_json(status_url)
-            if isinstance(st, dict):
+        non_strata_api = api_ok and self._api_models_look_non_strata(api_map)
+        if allow_local_probes and not non_strata_api:
+            for props_url in (f"{self.config.server_url}/props", f"{self.config.api_base_url}/props"):
+                props = self._safe_get_json(props_url)
+                if isinstance(props, dict):
+                    reachable = True
+                    metadata["props"] = props
+                    gen_settings = props.get("default_generation_settings")
+                    if isinstance(gen_settings, dict) and gen_settings.get("n_ctx"):
+                        try:
+                            val = int(gen_settings["n_ctx"])
+                            if val > 0:
+                                detected_ctx = val
+                        except (TypeError, ValueError):
+                            pass
+                    if detected_ctx is None and props.get("n_ctx"):
+                        try:
+                            val = int(props["n_ctx"])
+                            if val > 0:
+                                detected_ctx = val
+                        except (TypeError, ValueError):
+                            pass
+                    break
+            slots = self._safe_get_json(f"{self.config.server_url}/slots")
+            if isinstance(slots, list) and slots:
                 reachable = True
-                status_obj = st
-                metadata["status"] = st
-                if st.get("engine"):
-                    engine_version = str(st["engine"])
-                if detected_ctx is None:
-                    for ctx_key in ("cache_max_tokens", "context", "max_context", "n_ctx"):
-                        raw_c = st.get(ctx_key)
-                        if isinstance(raw_c, int) and raw_c >= 2048:
-                            detected_ctx = raw_c
-                            break
-                        if isinstance(raw_c, dict):
-                            for sub_key in ("native", "max_positions", "max_context"):
-                                sub_c = raw_c.get(sub_key)
-                                if isinstance(sub_c, int) and sub_c >= 2048:
-                                    detected_ctx = sub_c
-                                    break
-                            if detected_ctx is not None:
+                metadata["slots_count"] = len(slots)
+                if detected_ctx is None and isinstance(slots[0], dict) and slots[0].get("n_ctx"):
+                    try:
+                        val = int(slots[0]["n_ctx"])
+                        if val > 0:
+                            detected_ctx = val
+                    except (TypeError, ValueError):
+                        pass
+            for status_url in (f"{self.config.api_base_url}/status", f"{self.config.server_url}/status"):
+                st = self._safe_get_json(status_url)
+                if isinstance(st, dict):
+                    reachable = True
+                    status_obj = st
+                    metadata["status"] = st
+                    if st.get("engine"):
+                        engine_version = str(st["engine"])
+                    if detected_ctx is None:
+                        for ctx_key in ("cache_max_tokens", "context", "max_context", "n_ctx"):
+                            raw_c = st.get(ctx_key)
+                            if isinstance(raw_c, int) and raw_c >= 2048:
+                                detected_ctx = raw_c
                                 break
-                break
-
-        api_ok, api_map, api_err = self._query_api_models()
+                            if isinstance(raw_c, dict):
+                                for sub_key in ("native", "max_positions", "max_context"):
+                                    sub_c = raw_c.get(sub_key)
+                                    if isinstance(sub_c, int) and sub_c >= 2048:
+                                        detected_ctx = sub_c
+                                        break
+                                if detected_ctx is not None:
+                                    break
+                    break
         active_ids = list(api_map.keys())
         target_model_obj: Optional[Dict[str, Any]] = None
         vision_model_obj: Optional[Dict[str, Any]] = None
@@ -935,7 +1025,7 @@ class StrataAdapter:
         props_for_vision = metadata.get("props") if isinstance(metadata.get("props"), dict) else None
         vis_cap, vis_src = self._extract_vision_from_metadata(props_for_vision, vision_model_obj)
         probe_model_id = configured_model or (active_ids[0] if len(active_ids) == 1 else "")
-        if vis_cap == VISION_UNKNOWN and probe_model_id:
+        if allow_local_probes and not non_strata_api and vis_cap == VISION_UNKNOWN and probe_model_id:
             q_mid = quote(str(probe_model_id), safe="")
             for m_props_url in (
                 f"{self.config.server_url}/props?model={q_mid}",
@@ -952,11 +1042,12 @@ class StrataAdapter:
         metadata["vision_capability"] = vis_cap
         if vis_src:
             metadata["vision_source"] = vis_src
-
-        _, tok_exact = self.count_tokens("hello")
-
-        cli_bin = _resolve_cli_binary("strata")
-        cli_versions = self._query_strata_cli_versions()
+        if allow_local_probes and not non_strata_api:
+            _, tok_exact = self.count_tokens("hello")
+        else:
+            tok_exact = False
+        cli_bin = _resolve_cli_binary("strata") if (allow_local_probes and not non_strata_api) else None
+        cli_versions = self._query_strata_cli_versions() if cli_bin else {"app": None, "control": None}
         component_versions: Dict[str, Optional[str]] = {
             "app": cli_versions.get("app"),
             "control": cli_versions.get("control"),
@@ -971,7 +1062,7 @@ class StrataAdapter:
         metrics_checked = False
         raw_metrics: Optional[Dict[str, Any]] = None
         metrics_fetch_diag: Optional[Dict[str, Any]] = None
-        if reachable and getattr(self.config, "strata_telemetry_enabled", True):
+        if allow_local_probes and not non_strata_api and reachable and getattr(self.config, "strata_telemetry_enabled", True):
             metrics_checked = True
             raw_metrics = self.fetch_strata_metrics()
             metrics_fetch_diag = getattr(self, "last_metrics_fetch_diagnostic", None)
@@ -982,6 +1073,15 @@ class StrataAdapter:
                 self.last_normalized_metrics = norm_m
                 if norm_m is not None:
                     metadata["normalized_metrics"] = norm_m
+        else:
+            self.last_metrics_fetch_diagnostic = self._make_fetch_diag(
+                status="not_applicable",
+                reason="non_strata_provider" if non_strata_api else "remote_endpoint",
+                content_type=None,
+                http_status=None,
+                endpoint="/metrics",
+            )
+            metadata["strata_metrics_fetch"] = dict(self.last_metrics_fetch_diagnostic)
         # Strictly exact-selected-model object (never leak first-model capabilities to a different configured model)
         exact_model_obj: Optional[Dict[str, Any]] = None
         if configured_model:
@@ -1010,7 +1110,7 @@ class StrataAdapter:
                         if q4_eng.get("backend"):
                             local_model_cfg["backend"] = str(q4_eng["backend"])
                 metadata["strata_local_model_config"] = dict(local_model_cfg)
-        installed_map = self._query_strata_cli_installed_models() if (cli_bin and not api_ok) else {}
+        installed_map = self._query_strata_cli_installed_models() if (cli_bin and not api_ok and models_ep_status != "unsupported") else {}
         installed_model_obj = installed_map.get(configured_model) if configured_model else None
         caps, api_ready, api_unavailable_reason = inspect_runtime_capabilities(
             model_id=probe_model_id,
@@ -1028,21 +1128,32 @@ class StrataAdapter:
             engine_version=engine_version,
             local_model_config=local_model_cfg,
             metrics_fetch_diagnostic=metrics_fetch_diag,
+            models_endpoint_status=models_ep_status,
         )
         self.capabilities = caps
         metadata["runtime_capabilities"] = caps.to_dict()
+        metadata["provider_category"] = classify_provider_category(self.config.api_base_url, caps.provider)
         metadata["api_ready"] = api_ready
         if api_unavailable_reason:
             metadata["api_unavailable_reason"] = api_unavailable_reason
         engine_state, state_detail = self._classify_engine_state(status_obj, reachable=reachable)
         if engine_state in (ENGINE_TERMINATED, ENGINE_FAULT) and state_detail:
             metadata["engine_state_detail"] = state_detail
-        unreachable_hint = (
-            f"Cannot reach {self.config.api_base_url} ({api_err}). "
-            "Verify the active server URL/port (Strata may bind a custom or fallback port instead of 47831)."
-            if not reachable
-            else None
-        )
+        safe_url = sanitize_url(self.config.api_base_url)
+        if allow_local_probes:
+            unreachable_hint = (
+                f"Cannot reach {safe_url} ({api_err}). "
+                "Verify the active local server URL/port (e.g., Strata, LM Studio, Ollama, or llama.cpp)."
+                if not reachable
+                else None
+            )
+        else:
+            unreachable_hint = (
+                f"Cannot reach {safe_url} ({api_err}). "
+                "Verify the remote API base URL, network/proxy route, and endpoint availability."
+                if not reachable
+                else None
+            )
         final_err = (
             state_detail
             if engine_state == ENGINE_TERMINATED
@@ -1103,6 +1214,20 @@ class StrataAdapter:
             self.last_metrics_fetch_diagnostic = self._make_fetch_diag(
                 status="unavailable",
                 reason="disabled",
+                content_type=None,
+                http_status=None,
+                endpoint="/metrics",
+            )
+            return None
+        allow_local = should_probe_strata_endpoints(
+            self.config.api_base_url,
+            route_api_via_proxy=bool(getattr(self.config, "route_api_via_proxy", False)),
+        )
+        prov = str(getattr(self.capabilities, "provider", "unknown") or "unknown").lower()
+        if not allow_local or (prov not in ("unknown", "strata", "strata_hotrod")):
+            self.last_metrics_fetch_diagnostic = self._make_fetch_diag(
+                status="not_applicable",
+                reason="remote_endpoint" if not allow_local else f"non_strata_provider:{prov}",
                 content_type=None,
                 http_status=None,
                 endpoint="/metrics",
@@ -1230,6 +1355,12 @@ class StrataAdapter:
     # Exact Pre-Flight Token Counting (POST /tokenize + Fallback)
     # ------------------------------------------------------------------
     def count_tokens(self, text: str) -> Tuple[int, bool]:
+        allow_local = should_probe_strata_endpoints(
+            self.config.api_base_url,
+            route_api_via_proxy=bool(getattr(self.config, "route_api_via_proxy", False)),
+        )
+        if not allow_local:
+            return int(len(text) / 3.2) + 128, False
         for tok_url in (f"{self.config.server_url}/tokenize", f"{self.config.api_base_url}/tokenize"):
             try:
                 resp = requests.post(
@@ -1280,57 +1411,149 @@ class StrataAdapter:
     # ------------------------------------------------------------------
     # Resilient UTF-8 SSE Streaming & Non-Streaming Fallback
     # ------------------------------------------------------------------
-    def _consume_sse_stream(
+    @staticmethod
+    def _normalize_tool_arguments(raw_args: Any) -> str:
+        if raw_args is None:
+            return ""
+        if isinstance(raw_args, str):
+            return raw_args
+        if isinstance(raw_args, (dict, list)):
+            return json.dumps(raw_args, ensure_ascii=False)
+        return str(raw_args)
+    @classmethod
+    def _normalize_non_streaming_tool_calls(cls, raw_tool_calls: Any) -> List[Dict[str, Any]]:
+        if not isinstance(raw_tool_calls, list):
+            return []
+        normalized: List[Dict[str, Any]] = []
+        for idx, tc in enumerate(raw_tool_calls):
+            if not isinstance(tc, dict):
+                continue
+            fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+            name = str(fn.get("name") or "")
+            args_str = cls._normalize_tool_arguments(fn.get("arguments"))
+            tc_id = str(tc.get("id") or "").strip() or f"call_{idx}_{int(time.time())}"
+            normalized.append(
+                {
+                    "id": tc_id,
+                    "type": str(tc.get("type") or "function"),
+                    "function": {"name": name, "arguments": args_str},
+                }
+            )
+        return normalized
+    def _raise_for_inline_error_payload(self, err_obj: Any, *, source: str) -> None:
+        if isinstance(err_obj, dict):
+            msg = str(
+                err_obj.get("message")
+                or err_obj.get("detail")
+                or err_obj.get("type")
+                or err_obj.get("code")
+                or err_obj
+            ).strip()
+            code_raw = err_obj.get("code") or err_obj.get("status") or err_obj.get("status_code")
+            err_type = str(err_obj.get("type") or "").strip().lower()
+        else:
+            msg = str(err_obj or "Unknown provider error").strip()
+            code_raw = None
+            err_type = ""
+        safe_msg = redact_secrets(msg, self.config.api_key)
+        low = safe_msg.lower()
+        if any(m in low for m in _TERMINATED_MARKERS):
+            self.last_error_category = "engine_terminated"
+            raise EngineTerminatedError(f"Inference engine terminated ({ENGINE_TERMINATED}): {safe_msg}")
+        status_int: Optional[int] = None
+        if isinstance(code_raw, int):
+            status_int = code_raw
+        elif isinstance(code_raw, str) and code_raw.isdigit():
+            status_int = int(code_raw)
+        if (
+            status_int in (400, 401, 403, 404, 405, 422)
+            or "authentication" in err_type
+            or "invalid_api_key" in low
+            or "invalid_request" in err_type
+        ):
+            cat = (
+                classify_endpoint_http_error("/chat/completions", status_int, safe_msg)["category"]
+                if status_int is not None
+                else "bad_request"
+            )
+            self.last_error_category = cat
+            raise NonRetryableAPIError(f"Provider error in {source} ({cat}): {safe_msg}")
+        self.last_error_category = "stream_error"
+        raise StreamProtocolError(f"Provider error in {source}: {safe_msg}")
+    def _consume_sse_lines(
         self,
-        resp: requests.Response,
+        lines_iter: Any,
         start_ts: float,
+        *,
         stop_event: Optional[threading.Event] = None,
         thought_watchdog_max_chars: int = 0,
+        close_fn: Optional[Any] = None,
     ) -> Tuple[Dict[str, Any], str, Dict[str, Any], Dict[str, Any], bool]:
         reasoning_parts: List[str] = []
         content_parts: List[str] = []
         think_splitter = _InlineThinkSplitter()
-        tool_calls_map: Dict[int, Dict[str, Any]] = {}
+        # Preserve independent multi-tool-call identity even when `index` is omitted or reused with distinct IDs.
+        tool_calls_slots: List[Dict[str, Any]] = []
+        tool_call_sort_keys: List[Tuple[int, int]] = []
+        index_to_slot: Dict[int, int] = {}
+        id_to_slot: Dict[str, int] = {}
+        slot_has_explicit_id: Dict[int, bool] = {}
+        last_slot: Optional[int] = None
         finish_reason = "stop"
+        saw_finish_reason = False
+        saw_done = False
+        valid_chunks = 0
+        malformed_chunks = 0
         usage_data: Dict[str, Any] = {}
         timings_data: Dict[str, Any] = {}
         last_heartbeat = time.time()
         was_stopped = False
         r_chars_live = 0
-
-        for raw_bytes in resp.iter_lines(decode_unicode=False):
+        for raw_item in lines_iter:
             if stop_event and stop_event.is_set():
                 was_stopped = True
                 break
-            if not raw_bytes:
+            if not raw_item:
                 continue
-
-            line = raw_bytes.decode("utf-8", errors="replace").strip()
+            if isinstance(raw_item, bytes):
+                line = raw_item.decode("utf-8", errors="replace").strip()
+            else:
+                line = str(raw_item).strip()
+            if not line or line.startswith(":"):
+                continue
             if not line.startswith("data:"):
                 continue
             data_str = line[5:].strip()
+            if not data_str:
+                continue
             if data_str == "[DONE]":
+                saw_done = True
                 break
-
             try:
                 chunk = json.loads(data_str)
             except Exception:
+                malformed_chunks += 1
                 continue
-
+            if not isinstance(chunk, dict):
+                malformed_chunks += 1
+                continue
+            if chunk.get("error"):
+                self._raise_for_inline_error_payload(chunk["error"], source="SSE stream")
+            valid_chunks += 1
             if chunk.get("usage"):
                 usage_data = chunk["usage"]
             if chunk.get("timings"):
                 timings_data = chunk["timings"]
-
             choices = chunk.get("choices") or []
             if not choices:
                 continue
-            choice = choices[0]
+            choice = choices[0] if isinstance(choices[0], dict) else {}
             if choice.get("finish_reason"):
                 finish_reason = str(choice["finish_reason"])
-
+                saw_finish_reason = True
             delta = choice.get("delta") or {}
-
+            if not isinstance(delta, dict):
+                delta = {}
             r_delta = (
                 delta.get("reasoning_content")
                 or delta.get("reasoning")
@@ -1340,7 +1563,6 @@ class StrataAdapter:
                 reasoning_parts.append(r_delta)
                 r_chars_live += len(r_delta)
                 self.events.emit(EventType.THINKING_DELTA, r_delta)
-
             c_delta = delta.get("content")
             if isinstance(c_delta, str) and c_delta:
                 r_inline, c_clean = think_splitter.feed(c_delta)
@@ -1351,29 +1573,90 @@ class StrataAdapter:
                 if c_clean:
                     content_parts.append(c_clean)
                     self.events.emit(EventType.CONTENT_DELTA, c_clean)
-
-            if delta.get("tool_calls"):
+            if delta.get("tool_calls") and isinstance(delta.get("tool_calls"), list):
                 for tc_delta in delta["tool_calls"]:
-                    idx = int(tc_delta.get("index") or 0)
-                    if idx not in tool_calls_map:
-                        tool_calls_map[idx] = {
-                            "id": tc_delta.get("id") or f"call_{idx}_{int(time.time())}",
-                            "type": "function",
-                            "function": {"name": "", "arguments": ""},
-                        }
-                    elif tc_delta.get("id"):
-                        tool_calls_map[idx]["id"] = tc_delta["id"]
-
-                    fn_delta = tc_delta.get("function") or {}
-                    if fn_delta.get("name"):
-                        tool_calls_map[idx]["function"]["name"] += fn_delta["name"]
-                    if fn_delta.get("arguments"):
-                        tool_calls_map[idx]["function"]["arguments"] += fn_delta["arguments"]
-
+                    if not isinstance(tc_delta, dict):
+                        continue
+                    raw_idx = tc_delta.get("index")
+                    has_idx = raw_idx is not None
+                    idx_int: Optional[int] = None
+                    if has_idx:
+                        try:
+                            idx_int = int(raw_idx)
+                        except (TypeError, ValueError):
+                            has_idx = False
+                            idx_int = None
+                    raw_id = tc_delta.get("id")
+                    tc_id = str(raw_id).strip() if raw_id else ""
+                    fn_delta = tc_delta.get("function") if isinstance(tc_delta.get("function"), dict) else {}
+                    fn_name_delta = fn_delta.get("name") if isinstance(fn_delta.get("name"), str) else ""
+                    slot: Optional[int] = None
+                    if tc_id and tc_id in id_to_slot:
+                        slot = id_to_slot[tc_id]
+                    elif has_idx and idx_int is not None and idx_int in index_to_slot:
+                        cand_slot = index_to_slot[idx_int]
+                        if (
+                            tc_id
+                            and slot_has_explicit_id.get(cand_slot, False)
+                            and tool_calls_slots[cand_slot]["id"] != tc_id
+                        ):
+                            # Provider reused the same index for a distinct tool_call id; isolate as new slot.
+                            slot = None
+                        else:
+                            slot = cand_slot
+                            if tc_id:
+                                tool_calls_slots[slot]["id"] = tc_id
+                                id_to_slot[tc_id] = slot
+                                slot_has_explicit_id[slot] = True
+                    elif (not has_idx) and (not tc_id) and last_slot is not None:
+                        prev_fn = tool_calls_slots[last_slot]["function"]
+                        prev_args_complete = False
+                        if prev_fn["arguments"]:
+                            try:
+                                json.loads(prev_fn["arguments"])
+                                prev_args_complete = True
+                            except Exception:
+                                prev_args_complete = False
+                        if fn_name_delta and prev_fn["name"] and prev_args_complete:
+                            slot = None
+                        else:
+                            slot = last_slot
+                    if slot is None:
+                        slot = len(tool_calls_slots)
+                        assigned_id = tc_id or f"call_{slot}_{int(time.time())}"
+                        tool_calls_slots.append(
+                            {
+                                "id": assigned_id,
+                                "type": str(tc_delta.get("type") or "function"),
+                                "function": {"name": "", "arguments": ""},
+                            }
+                        )
+                        sort_primary = idx_int if (has_idx and idx_int is not None) else (1_000_000 + slot)
+                        tool_call_sort_keys.append((sort_primary, slot))
+                        slot_has_explicit_id[slot] = bool(tc_id)
+                        if tc_id:
+                            id_to_slot[tc_id] = slot
+                        if has_idx and idx_int is not None and idx_int not in index_to_slot:
+                            index_to_slot[idx_int] = slot
+                    if fn_name_delta:
+                        tool_calls_slots[slot]["function"]["name"] += fn_name_delta
+                    if "arguments" in fn_delta and fn_delta.get("arguments") is not None:
+                        raw_a = fn_delta.get("arguments")
+                        if isinstance(raw_a, str):
+                            tool_calls_slots[slot]["function"]["arguments"] += raw_a
+                        elif isinstance(raw_a, (dict, list)):
+                            serialized = json.dumps(raw_a, ensure_ascii=False)
+                            if not tool_calls_slots[slot]["function"]["arguments"]:
+                                tool_calls_slots[slot]["function"]["arguments"] = serialized
+                            else:
+                                tool_calls_slots[slot]["function"]["arguments"] += serialized
+                        else:
+                            tool_calls_slots[slot]["function"]["arguments"] += str(raw_a)
+                    last_slot = slot
             if (
                 thought_watchdog_max_chars > 0
                 and not content_parts
-                and not tool_calls_map
+                and not tool_calls_slots
                 and r_chars_live >= thought_watchdog_max_chars
             ):
                 finish_reason = "thought_watchdog"
@@ -1383,27 +1666,26 @@ class StrataAdapter:
                     "with 0 output and 0 tool calls; interrupting stream cleanly to redirect model.",
                     level="warning",
                 )
-                try:
-                    resp.close()
-                except Exception:
-                    pass
+                if close_fn is not None:
+                    try:
+                        close_fn()
+                    except Exception:
+                        pass
                 break
-
             now = time.time()
             if now - last_heartbeat >= 20.0:
                 r_chars = sum(len(p) for p in reasoning_parts)
                 c_chars = sum(len(p) for p in content_parts)
                 arg_chars = sum(
                     len((tc.get("function") or {}).get("arguments") or "")
-                    for tc in tool_calls_map.values()
+                    for tc in tool_calls_slots
                 )
                 self.events.emit(
                     EventType.LOG,
                     f"  [STREAMING {now - start_ts:.0f}s] Thought: {r_chars} chars | "
-                    f"Output: {c_chars} chars | ToolCalls: {len(tool_calls_map)} (Args: {arg_chars} chars)",
+                    f"Output: {c_chars} chars | ToolCalls: {len(tool_calls_slots)} (Args: {arg_chars} chars)",
                 )
                 last_heartbeat = now
-
         r_tail, c_tail = think_splitter.flush()
         if r_tail:
             reasoning_parts.append(r_tail)
@@ -1411,9 +1693,18 @@ class StrataAdapter:
         if c_tail:
             content_parts.append(c_tail)
             self.events.emit(EventType.CONTENT_DELTA, c_tail)
-
+        # Distinguish legitimately completed streams from empty, malformed, or truncated streams.
+        if not was_stopped and finish_reason != "thought_watchdog":
+            if valid_chunks == 0:
+                raise StreamProtocolError(
+                    f"SSE stream ended without any valid completion chunks (malformed_chunks={malformed_chunks})."
+                )
+            if not saw_done and not saw_finish_reason:
+                raise StreamProtocolError(
+                    "SSE stream truncated prematurely before finish_reason or [DONE] marker."
+                )
         content_str = "".join(content_parts)
-        has_tools = len(tool_calls_map) > 0
+        has_tools = len(tool_calls_slots) > 0
         assembled_msg: Dict[str, Any] = {
             "role": "assistant",
             "content": content_str if (content_str or not has_tools) else None,
@@ -1421,9 +1712,25 @@ class StrataAdapter:
         if reasoning_parts:
             assembled_msg["reasoning_content"] = "".join(reasoning_parts)
         if has_tools:
-            assembled_msg["tool_calls"] = [tool_calls_map[i] for i in sorted(tool_calls_map.keys())]
-
+            ordered_indices = [
+                slot for _, slot in sorted(tool_call_sort_keys, key=lambda pair: pair)
+            ]
+            assembled_msg["tool_calls"] = [tool_calls_slots[i] for i in ordered_indices]
         return assembled_msg, finish_reason, usage_data, timings_data, was_stopped
+    def _consume_sse_stream(
+        self,
+        resp: requests.Response,
+        start_ts: float,
+        stop_event: Optional[threading.Event] = None,
+        thought_watchdog_max_chars: int = 0,
+    ) -> Tuple[Dict[str, Any], str, Dict[str, Any], Dict[str, Any], bool]:
+        return self._consume_sse_lines(
+            resp.iter_lines(decode_unicode=False),
+            start_ts,
+            stop_event=stop_event,
+            thought_watchdog_max_chars=thought_watchdog_max_chars,
+            close_fn=resp.close,
+        )
 
     def _is_verified_strata_qwen4_runtime(self) -> bool:
         """True only when connected provider is verified Strata and authoritative engine_family is qwen4."""
@@ -1470,6 +1777,7 @@ class StrataAdapter:
         reasoning_effort: Optional[str] = None,
         reasoning_budget_tokens: Optional[int] = None,
         force_reasoning_params: bool = False,
+        allow_text_tool_fallback: bool = True,
     ) -> ChatCompletionResult:
         req_reasoning_effort = normalize_reasoning_effort(reasoning_effort)
         req_reasoning_budget = normalize_reasoning_budget_tokens(reasoning_budget_tokens)
@@ -1541,7 +1849,31 @@ class StrataAdapter:
                 data={"field": "sampling_overrides", "reason": sampling_skip_reason},
                 level="warning",
             )
-        include_stream_options = stream
+        self.last_error_category = None
+        include_stream_options = (
+            stream and self.capabilities.get_capability("stream_options") != CAPABILITY_UNSUPPORTED
+        )
+        include_seed = (
+            self.config.seed is not None
+            and self.capabilities.get_capability("seed") != CAPABILITY_UNSUPPORTED
+        )
+        use_max_completion_tokens = (
+            self.capabilities.get_capability("max_completion_tokens") == CAPABILITY_SUPPORTED
+            and self.capabilities.get_capability("max_tokens") == CAPABILITY_UNSUPPORTED
+        )
+        include_tools = bool(tools_schema and self.config.tool_protocol in ("auto", "native"))
+        if (
+            include_tools
+            and self.config.tool_protocol == "auto"
+            and allow_text_tool_fallback
+            and self.capabilities.get_capability("tool_calls") == CAPABILITY_UNSUPPORTED
+        ):
+            include_tools = False
+        retried_compat_params: set[str] = set()
+        allow_local_recovery_probes = should_probe_strata_endpoints(
+            self.config.api_base_url,
+            route_api_via_proxy=bool(getattr(self.config, "route_api_via_proxy", False)),
+        )
         retries_used = 0
         last_err: Optional[Exception] = None
         send_messages = messages
@@ -1581,17 +1913,19 @@ class StrataAdapter:
                 "model": self.config.model_name,
                 "messages": send_messages,
                 "temperature": self.config.temperature,
-                "max_tokens": max_tokens,
                 "stream": stream,
             }
-            if self.config.seed is not None:
+            if use_max_completion_tokens:
+                payload["max_completion_tokens"] = max_tokens
+            else:
+                payload["max_tokens"] = max_tokens
+            if include_seed and self.config.seed is not None:
                 payload["seed"] = int(self.config.seed)
             if qwen4_sampling_payload:
                 payload.update(qwen4_sampling_payload)
             if include_stream_options and stream:
                 payload["stream_options"] = {"include_usage": True}
-
-            if tools_schema and self.config.tool_protocol in ("auto", "native"):
+            if include_tools and tools_schema:
                 payload["tools"] = tools_schema
                 payload["tool_choice"] = "auto"
             if send_reasoning_effort is not None:
@@ -1617,22 +1951,73 @@ class StrataAdapter:
                     stream=stream,
                     timeout=(self.config.connect_timeout_s, self.config.read_timeout_s),
                 ) as resp:
+                    if resp.status_code in (401, 403, 404, 405, 501):
+                        raw_det = resp.content or b""
+                        det_detail = redact_secrets(
+                            self._extract_http_error_detail(raw_det, resp.status_code),
+                            self.config.api_key,
+                        )
+                        err_info = classify_endpoint_http_error(
+                            "/chat/completions", resp.status_code, det_detail
+                        )
+                        cat = err_info["category"]
+                        self.last_error_category = cat
+                        self.events.emit(
+                            EventType.LOG,
+                            f"[ADAPTER ERROR] Non-retryable HTTP {resp.status_code} ({cat}): {det_detail}",
+                            data={"http_status": resp.status_code, "error_kind": cat},
+                            level="error",
+                        )
+                        raise NonRetryableAPIError(
+                            f"Non-retryable HTTP {resp.status_code} ({cat}): {det_detail}"
+                        )
+                    if resp.status_code == 429:
+                        raw_429 = resp.content or b""
+                        det_429 = redact_secrets(
+                            self._extract_http_error_detail(raw_429, 429),
+                            self.config.api_key,
+                        )
+                        self.last_error_category = "rate_limited"
+                        last_err = requests.exceptions.HTTPError(
+                            f"429 Too Many Requests: {det_429}", response=resp
+                        )
+                        retries_used += 1
+                        wait_s = parse_retry_after_seconds(
+                            getattr(resp, "headers", None),
+                            default_s=float(self.config.retry_backoff_s),
+                            max_s=120.0,
+                        )
+                        if wait_s is None:
+                            wait_s = float(self.config.retry_backoff_s)
+                        self.events.emit(
+                            EventType.LOG,
+                            f"[ADAPTER RATE LIMIT] HTTP 429 (Attempt {attempt}/{self.config.max_api_retries}): "
+                            f"{det_429}. Waiting {wait_s:.1f}s (Retry-After) without extra probe calls.",
+                            data={"http_status": 429, "error_kind": "rate_limited", "wait_s": wait_s},
+                            level="warning",
+                        )
+                        if attempt < self.config.max_api_retries:
+                            deadline = time.time() + wait_s
+                            while time.time() < deadline:
+                                if stop_event and stop_event.is_set():
+                                    return ChatCompletionResult(
+                                        message={"role": "assistant", "content": ""},
+                                        finish_reason="stopped",
+                                        retries_used=retries_used,
+                                        was_stopped=True,
+                                    )
+                                time.sleep(min(0.25, max(0.01, deadline - time.time())))
+                            continue
+                        break
                     if resp.status_code in (400, 422):
                         raw_4xx = resp.content or b""
-                        body_preview = raw_4xx[:400].decode("utf-8", errors="replace").lower()
-                        if include_stream_options and (
-                            "stream_options" in body_preview or "include_usage" in body_preview
-                        ):
-                            include_stream_options = False
-                            attempt = max(0, attempt - 1)
-                            self.events.emit(
-                                EventType.LOG,
-                                "[ADAPTER] Server rejected `stream_options`; retrying without it.",
-                                level="warning",
-                            )
-                            continue
+                        body_preview = raw_4xx[:600].decode("utf-8", errors="replace").lower()
                         if any(m in body_preview for m in _TERMINATED_MARKERS):
-                            detail_term = self._extract_http_error_detail(raw_4xx, resp.status_code)
+                            detail_term = redact_secrets(
+                                self._extract_http_error_detail(raw_4xx, resp.status_code),
+                                self.config.api_key,
+                            )
+                            self.last_error_category = "engine_terminated"
                             self.events.emit(
                                 EventType.ERROR,
                                 f"[ADAPTER FATAL] Engine state={ENGINE_TERMINATED}: {detail_term}",
@@ -1645,10 +2030,117 @@ class StrataAdapter:
                         err_kind, err_detail = self._classify_http_4xx_error(
                             resp.status_code, raw_4xx, had_images=had_imgs
                         )
+                        err_detail = redact_secrets(err_detail, self.config.api_key)
+                        rejected_param = detect_rejected_optional_param(
+                            resp.status_code,
+                            err_detail,
+                            sent_payload_keys=payload.keys(),
+                            tool_protocol=self.config.tool_protocol,
+                            text_tools_supported=allow_text_tool_fallback,
+                        )
+                        if rejected_param and rejected_param not in retried_compat_params:
+                            retried_compat_params.add(rejected_param)
+                            attempt = max(0, attempt - 1)
+                            if rejected_param == "stream_options":
+                                include_stream_options = False
+                                self.capabilities.set_capability(
+                                    "stream_options",
+                                    CAPABILITY_UNSUPPORTED,
+                                    f"http_{resp.status_code}",
+                                    method=CAPABILITY_METHOD_RUNTIME_REJECTED,
+                                )
+                                self.events.emit(
+                                    EventType.LOG,
+                                    "[ADAPTER] Server rejected `stream_options`; retrying without it.",
+                                    level="warning",
+                                )
+                                continue
+                            if rejected_param == "seed":
+                                include_seed = False
+                                self.capabilities.set_capability(
+                                    "seed",
+                                    CAPABILITY_UNSUPPORTED,
+                                    f"http_{resp.status_code}",
+                                    method=CAPABILITY_METHOD_RUNTIME_REJECTED,
+                                )
+                                self.events.emit(
+                                    EventType.LOG,
+                                    "[ADAPTER] Server rejected optional `seed`; retrying once without it.",
+                                    level="warning",
+                                )
+                                continue
+                            if rejected_param == "reasoning_effort":
+                                send_reasoning_effort = None
+                                self.capabilities.set_capability(
+                                    "reasoning_effort",
+                                    CAPABILITY_UNSUPPORTED,
+                                    f"http_{resp.status_code}",
+                                    method=CAPABILITY_METHOD_RUNTIME_REJECTED,
+                                )
+                                self.events.emit(
+                                    EventType.LOG,
+                                    "[ADAPTER] Server rejected optional `reasoning_effort`; retrying once without it.",
+                                    level="warning",
+                                )
+                                continue
+                            if rejected_param == "reasoning_budget_tokens":
+                                send_reasoning_budget = None
+                                self.capabilities.set_capability(
+                                    "reasoning_budget",
+                                    CAPABILITY_UNSUPPORTED,
+                                    f"http_{resp.status_code}",
+                                    method=CAPABILITY_METHOD_RUNTIME_REJECTED,
+                                )
+                                self.events.emit(
+                                    EventType.LOG,
+                                    "[ADAPTER] Server rejected optional `reasoning_budget_tokens`; retrying once without it.",
+                                    level="warning",
+                                )
+                                continue
+                            if rejected_param == "max_tokens_to_max_completion_tokens":
+                                use_max_completion_tokens = True
+                                self.capabilities.set_capability(
+                                    "max_tokens",
+                                    CAPABILITY_UNSUPPORTED,
+                                    f"http_{resp.status_code}",
+                                    method=CAPABILITY_METHOD_RUNTIME_REJECTED,
+                                )
+                                self.capabilities.set_capability(
+                                    "max_completion_tokens",
+                                    CAPABILITY_SUPPORTED,
+                                    f"http_{resp.status_code}",
+                                    method=CAPABILITY_METHOD_RUNTIME_REJECTED,
+                                )
+                                self.events.emit(
+                                    EventType.LOG,
+                                    "[ADAPTER] Server requested `max_completion_tokens` instead of `max_tokens`; retrying once.",
+                                    level="warning",
+                                )
+                                continue
+                            if rejected_param == "tools_auto_fallback":
+                                include_tools = False
+                                self.capabilities.set_capability(
+                                    "tool_calls",
+                                    CAPABILITY_UNSUPPORTED,
+                                    f"http_{resp.status_code}",
+                                    method=CAPABILITY_METHOD_RUNTIME_REJECTED,
+                                )
+                                self.events.emit(
+                                    EventType.LOG,
+                                    "[ADAPTER] Native tools rejected in `auto` mode; falling back to text-tool protocol for this request.",
+                                    level="warning",
+                                )
+                                continue
                         if err_kind == "vision_rejected" and had_imgs and not vision_fallback_attempted:
                             vision_fallback_attempted = True
                             self.vision_capability = VISION_UNAVAILABLE
                             self.vision_source = f"runtime_http_{resp.status_code}_rejected"
+                            self.capabilities.set_capability(
+                                "vision",
+                                CAPABILITY_UNSUPPORTED,
+                                self.vision_source,
+                                method=CAPABILITY_METHOD_RUNTIME_REJECTED,
+                            )
                             send_messages, vision_stripped = sanitize_messages_for_text_only(
                                 messages,
                                 reason=f"Server rejected image input (HTTP {resp.status_code}: {err_detail})",
@@ -1689,6 +2181,7 @@ class StrataAdapter:
                                 level="error",
                             )
                             continue
+                        self.last_error_category = err_kind
                         self.events.emit(
                             EventType.LOG,
                             f"[ADAPTER ERROR] Non-retryable HTTP {resp.status_code} ({err_kind}): {err_detail}",
@@ -1698,11 +2191,11 @@ class StrataAdapter:
                         raise NonRetryableAPIError(
                             f"Non-retryable HTTP {resp.status_code} ({err_kind}): {err_detail}"
                         )
-
                     resp.raise_for_status()
                     ctype = (resp.headers.get("Content-Type") or "").lower()
-
-                    if stream and "text/event-stream" in ctype:
+                    used_sse_stream = False
+                    if used_sse_stream:
+                        used_sse_stream = True
                         wd_limit = (
                             int(getattr(self.config, "thought_watchdog_max_chars", 0))
                             if (allow_thought_watchdog and getattr(self.config, "thought_watchdog_enabled", False))
@@ -1715,37 +2208,72 @@ class StrataAdapter:
                             thought_watchdog_max_chars=wd_limit,
                         )
                     else:
-                        data = json.loads(resp.content.decode("utf-8", errors="replace"))
-                        choice = (data.get("choices") or [{}])[0]
-                        msg = choice.get("message") or {"role": "assistant", "content": ""}
-                        finish_reason = str(choice.get("finish_reason") or "stop")
-                        usage = data.get("usage") or {}
-                        timings = data.get("timings") or {}
-                        stopped = False
-
-                        r_text = (
-                            msg.get("reasoning_content")
-                            or msg.get("reasoning")
-                            or msg.get("thinking")
-                            or ""
-                        )
-                        raw_content = msg.get("content") or ""
-                        if not r_text and isinstance(raw_content, str) and raw_content:
-                            sp = _InlineThinkSplitter()
-                            r1, c1 = sp.feed(raw_content)
-                            r2, c2 = sp.flush()
-                            if r1 or r2:
-                                r_text = r1 + r2
-                                raw_content = c1 + c2
-                                msg["content"] = raw_content
-
-                        if isinstance(r_text, str) and r_text:
-                            msg["reasoning_content"] = r_text
-                            self.events.emit(EventType.THINKING_DELTA, r_text)
-                        if isinstance(raw_content, str) and raw_content:
-                            self.events.emit(EventType.CONTENT_DELTA, raw_content)
-
+                        raw_body_text = resp.content.decode("utf-8", errors="replace").strip()
+                        if stream and raw_body_text.startswith("data:"):
+                            used_sse_stream = True
+                            wd_limit = (
+                                int(getattr(self.config, "thought_watchdog_max_chars", 0))
+                                if (allow_thought_watchdog and getattr(self.config, "thought_watchdog_enabled", False))
+                                else 0
+                            )
+                            msg, finish_reason, usage, timings, stopped = self._consume_sse_lines(
+                                raw_body_text.splitlines(),
+                                start_ts,
+                                stop_event=stop_event,
+                                thought_watchdog_max_chars=wd_limit,
+                            )
+                        else:
+                            data = json.loads(raw_body_text)
+                            if not isinstance(data, dict):
+                                raise StreamProtocolError("Non-streaming response is not a JSON object.")
+                            if data.get("error"):
+                                self._raise_for_inline_error_payload(data["error"], source="JSON response")
+                            choices = data.get("choices")
+                            if not isinstance(choices, list) or not choices:
+                                raise StreamProtocolError("API returned completion response with no choices.")
+                            choice = choices[0] if isinstance(choices[0], dict) else {}
+                            raw_msg = choice.get("message")
+                            msg = dict(raw_msg) if isinstance(raw_msg, dict) else {"role": "assistant", "content": ""}
+                            if "tool_calls" in msg and msg["tool_calls"]:
+                                msg["tool_calls"] = self._normalize_non_streaming_tool_calls(msg["tool_calls"])
+                            finish_reason = str(choice.get("finish_reason") or "stop")
+                            usage = data.get("usage") or {}
+                            timings = data.get("timings") or {}
+                            stopped = False
+                            r_text = (
+                                msg.get("reasoning_content")
+                                or msg.get("reasoning")
+                                or msg.get("thinking")
+                                or ""
+                            )
+                            raw_content = msg.get("content") or ""
+                            if not r_text and isinstance(raw_content, str) and raw_content:
+                                sp = _InlineThinkSplitter()
+                                r1, c1 = sp.feed(raw_content)
+                                r2, c2 = sp.flush()
+                                if r1 or r2:
+                                    r_text = r1 + r2
+                                    raw_content = c1 + c2
+                                    msg["content"] = raw_content
+                            if isinstance(r_text, str) and r_text:
+                                msg["reasoning_content"] = r_text
+                                self.events.emit(EventType.THINKING_DELTA, r_text)
+                            if isinstance(raw_content, str) and raw_content:
+                                self.events.emit(EventType.CONTENT_DELTA, raw_content)
                 elapsed = time.time() - start_ts
+                self.capabilities.set_capability(
+                    "chat_completions",
+                    CAPABILITY_SUPPORTED,
+                    "/chat/completions",
+                    method=CAPABILITY_METHOD_VERIFIED,
+                )
+                if stream and "text/event-stream" in ctype:
+                    self.capabilities.set_capability(
+                        "streaming",
+                        CAPABILITY_SUPPORTED,
+                        "/chat/completions",
+                        method=CAPABILITY_METHOD_VERIFIED,
+                    )
                 wd_fired = finish_reason == "thought_watchdog"
                 return ChatCompletionResult(
                     message=msg,
@@ -1786,7 +2314,20 @@ class StrataAdapter:
                         level="error",
                     )
                     raise EngineTerminatedError(f"Inference engine terminated ({ENGINE_TERMINATED}): {safe_err}") from err
-                eng_state, eng_detail = self.probe_engine_state()
+                if isinstance(err, requests.exceptions.Timeout):
+                    self.last_error_category = "request_timeout"
+                elif isinstance(err, requests.exceptions.ConnectionError):
+                    self.last_error_category = "connection_error"
+                elif isinstance(err, requests.exceptions.HTTPError) and err.response is not None:
+                    self.last_error_category = classify_endpoint_http_error(
+                        "/chat/completions", int(err.response.status_code)
+                    )["category"]
+                else:
+                    self.last_error_category = "stream_or_parse_error"
+                if allow_local_recovery_probes:
+                    eng_state, eng_detail = self.probe_engine_state()
+                else:
+                    eng_state, eng_detail = ENGINE_REQUEST_FAILED, None
                 if eng_state == ENGINE_TERMINATED:
                     self.events.emit(
                         EventType.ERROR,
@@ -1818,15 +2359,116 @@ class StrataAdapter:
                                 was_stopped=True,
                             )
                         time.sleep(0.25)
-                    self.wait_until_alive(max_checks=15, interval_s=5.0, stop_event=stop_event)
+                    if (
+                        allow_local_recovery_probes
+                        and self.capabilities.get_capability("models_endpoint") != CAPABILITY_UNSUPPORTED
+                    ):
+                        self.wait_until_alive(max_checks=15, interval_s=5.0, stop_event=stop_event)
 
         safe_final = _sanitize_error(last_err, self.config.api_key) if last_err else "Unknown error"
         raise RuntimeError(
             f"Model request failed after {self.config.max_api_retries} attempts: {safe_final}"
         )
 
+    def diagnose_endpoint(self, *, run_live_probe: bool = False) -> EndpointDiagnosticResult:
+        '''
+        Read-only endpoint diagnostic distinguishing detected, verified, unknown, and not_tested states.
+        Never mutates workspace files or configuration. Live `/chat/completions` probe runs ONLY
+        when `run_live_probe=True` is explicitly requested by the caller.
+        '''
+        inspection = self.inspect_server()
+        meta = inspection.server_metadata or {}
+        models_status = str(meta.get("models_endpoint_status") or "error")
+        selected_model = (self.config.model_name or "").strip()
+        warnings: List[str] = []
+        errors: List[str] = []
+        if models_status == "auth_rejected":
+            auth_status = "rejected"
+            errors.append(inspection.error or "Authentication rejected by endpoint (HTTP 401/403).")
+        elif inspection.reachable and models_status == "available":
+            auth_status = "ok"
+        else:
+            auth_status = "unknown"
+        if not selected_model:
+            selected_status = "not_specified"
+        elif models_status == "available":
+            selected_status = "found" if selected_model in inspection.active_model_ids else "not_found"
+            if selected_status == "not_found":
+                warnings.append(f"Configured model '{selected_model}' not present in /models response.")
+        else:
+            selected_status = "unknown"
+            if models_status == "unsupported":
+                warnings.append(
+                    "/models endpoint is unsupported (404/405/501); selected model presence is unknown."
+                )
+        if not inspection.reachable and inspection.error:
+            errors.append(inspection.error)
+        chat_status = "not_tested"
+        streaming_status = "not_tested"
+        native_tools_status = "not_tested"
+        if run_live_probe and inspection.reachable and auth_status != "rejected":
+            probe_model = selected_model or (inspection.active_model_ids[0] if inspection.active_model_ids else "")
+            if not probe_model:
+                chat_status = "error"
+                errors.append("Cannot run live probe without a selected or discovered model ID.")
+            else:
+                orig_model = self.config.model_name
+                try:
+                    self.config.model_name = probe_model
+                    self.chat_completion(
+                        messages=[{"role": "user", "content": "Reply with OK."}],
+                        max_tokens=16,
+                        tools_schema=None,
+                        stream=True,
+                        allow_thought_watchdog=False,
+                    )
+                    chat_status = "verified"
+                    if self.capabilities.get_capability("streaming") == CAPABILITY_SUPPORTED and (
+                        self.capabilities.get_capability_method("streaming") == CAPABILITY_METHOD_VERIFIED
+                    ):
+                        streaming_status = "verified"
+                    else:
+                        streaming_status = "unavailable"
+                    auth_status = "ok"
+                except NonRetryableAPIError as err:
+                    msg = redact_secrets(str(err), self.config.api_key)
+                    if "auth_rejected" in msg or "permission_denied" in msg:
+                        auth_status = "rejected"
+                    chat_status = "rejected"
+                    errors.append(msg)
+                except Exception as err:
+                    chat_status = "error"
+                    errors.append(redact_secrets(str(err), self.config.api_key))
+                finally:
+                    self.config.model_name = orig_model
+        return EndpointDiagnosticResult(
+            sanitized_endpoint=sanitize_url(self.config.api_base_url),
+            provider_category=classify_provider_category(self.config.api_base_url, inspection.capabilities.provider),
+            detected_provider=inspection.capabilities.provider,
+            selected_model=selected_model,
+            reachable=inspection.reachable,
+            auth_status=auth_status,
+            models_endpoint_status=models_status,
+            selected_model_status=selected_status,
+            chat_completions_status=chat_status,
+            streaming_status=streaming_status,
+            native_tools_status=native_tools_status,
+            live_probe_executed=bool(run_live_probe and inspection.reachable and auth_status != "rejected"),
+            capabilities=dict(self.capabilities.capabilities),
+            capability_methods=dict(self.capabilities.capability_methods),
+            warnings=warnings,
+            errors=errors,
+        )
     def unload_model(self, model_name: Optional[str] = None) -> Tuple[bool, str]:
         target_model = model_name or self.config.model_name
+        if not should_probe_strata_endpoints(
+            self.config.api_base_url,
+            route_api_via_proxy=bool(getattr(self.config, "route_api_via_proxy", False)),
+        ):
+            return (
+                False,
+                f"Automatic model unload is not applicable to remote API endpoint {sanitize_url(self.config.api_base_url)}.",
+            )
         endpoints = [
             (f"{self.config.api_base_url}/models/unload", {"model": target_model}),
             (f"{self.config.server_url}/models/unload", {"model": target_model}),

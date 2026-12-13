@@ -84,7 +84,7 @@ def _cli_final_review(report: Dict[str, Any], md_text: str) -> Tuple[bool, bool]
     approved = input("Do you approve the final project outputs? [y/N]: ").strip().lower() in ("y", "yes")
     if not approved:
         return False, False
-    unload = input("Send UNLOAD request to Strata/model server now? [y/N]: ").strip().lower() in ("y", "yes")
+    unload = input("Send UNLOAD request to local model server now (if supported)? [y/N]: ").strip().lower() in ("y", "yes")
     return True, unload
 
 

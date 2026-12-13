@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from lapo.adapters.provider_compat import classify_provider_category, sanitize_url
 from lapo.adapters.strata_capabilities import normalize_strata_metrics
 from lapo.config import RuntimeConfig, format_token_count
 from lapo.events import EventBus, EventType
@@ -44,7 +45,11 @@ class UsageLedger:
             "start_epoch": None,
             "elapsed_seconds": 0.0,
             "active_model": config.model_name,
-            "api_base_url": config.api_base_url,
+            "api_base_url": sanitize_url(config.api_base_url),
+            "sanitized_endpoint": sanitize_url(config.api_base_url),
+            "provider_category": classify_provider_category(config.api_base_url, None),
+            "telemetry_status": "unknown",
+            "provider_error_counts": {},
             "context_setting": config.context_setting,
             "detected_context_capacity": None,
             "engine_version": None,
@@ -128,12 +133,24 @@ class UsageLedger:
         component_versions: Optional[Dict[str, Optional[str]]] = None,
         runtime_capabilities: Optional[Dict[str, Any]] = None,
         metrics_fetch_diagnostic: Optional[Dict[str, Any]] = None,
+        provider_category: Optional[str] = None,
     ) -> None:
         if not self.data.get("started_at"):
             self.data["started_at"] = utc_now_iso()
             self.data["start_epoch"] = time.time()
+        safe_ep = sanitize_url(self.config.api_base_url)
         self.data["active_model"] = self.config.model_name
-        self.data["api_base_url"] = self.config.api_base_url
+        self.data["api_base_url"] = safe_ep
+        self.data["sanitized_endpoint"] = safe_ep
+        detected_prov = (
+            runtime_capabilities.get("provider")
+            if isinstance(runtime_capabilities, dict)
+            else None
+        )
+        self.data["provider_category"] = (
+            provider_category
+            or classify_provider_category(self.config.api_base_url, detected_prov)
+        )
         self.data["context_setting"] = self.config.context_setting
         if detected_ctx:
             self.data["detected_context_capacity"] = detected_ctx
@@ -146,6 +163,9 @@ class UsageLedger:
         clean_diag = self._sanitize_metrics_fetch_diagnostic(metrics_fetch_diagnostic)
         if clean_diag is not None:
             self.data["strata_metrics_fetch"] = clean_diag
+            self.data["telemetry_status"] = self._derive_telemetry_status(clean_diag, strata_metrics_snapshot)
+        elif isinstance(strata_metrics_snapshot, dict):
+            self.data["telemetry_status"] = "available"
         if isinstance(strata_metrics_snapshot, dict) and self.data.get("strata_metrics_start") is None:
             norm_start = normalize_strata_metrics(strata_metrics_snapshot)
             totals = norm_start.get("totals") if isinstance(norm_start, dict) else None
@@ -235,6 +255,34 @@ class UsageLedger:
             self.data["elapsed_seconds"] = round(time.time() - float(self.data["start_epoch"]), 2)
         self.save()
 
+    @staticmethod
+    def _derive_telemetry_status(
+        diag: Optional[Dict[str, Any]],
+        metrics_snapshot: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        if isinstance(metrics_snapshot, dict) and metrics_snapshot:
+            return "available"
+        if not isinstance(diag, dict):
+            return "unknown"
+        st = str(diag.get("status") or "").strip().lower()
+        reason = str(diag.get("reason") or "").strip().lower()
+        if st == "available":
+            return "available"
+        if st == "not_applicable":
+            return "not_applicable"
+        if reason in ("http_404_unsupported", "http_405_unsupported", "http_501_unsupported"):
+            return "unsupported"
+        if st == "unavailable":
+            return "unavailable"
+        return "unknown"
+    def record_provider_error(self, category: str) -> None:
+        cat = str(category or "unknown_error").strip().lower()[:64] or "unknown_error"
+        counts = self.data.get("provider_error_counts")
+        if not isinstance(counts, dict):
+            counts = {}
+            self.data["provider_error_counts"] = counts
+        counts[cat] = int(counts.get(cat) or 0) + 1
+        self.save()
     def record_tool_calls(self, count: int = 1) -> None:
         self.data["tool_call_count"] += max(0, count)
         self.save()

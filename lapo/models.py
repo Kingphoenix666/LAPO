@@ -114,6 +114,12 @@ SUPPORTED_REASONING_EFFORTS: Tuple[str, ...] = ("none", "low", "medium", "high",
 CAPABILITY_SUPPORTED = "supported"
 CAPABILITY_UNSUPPORTED = "unsupported"
 CAPABILITY_UNKNOWN = "unknown"
+CAPABILITY_METHOD_PROVIDER_DECLARED = "provider_declared"
+CAPABILITY_METHOD_DETECTED = "detected"
+CAPABILITY_METHOD_VERIFIED = "verified"
+CAPABILITY_METHOD_RUNTIME_REJECTED = "runtime_rejected"
+CAPABILITY_METHOD_UNKNOWN = "unknown"
+CAPABILITY_METHOD_NOT_TESTED = "not_tested"
 CLI_AVAILABLE = "available"
 CLI_UNAVAILABLE = "unavailable"
 DEFAULT_CAPABILITY_KEYS: Tuple[str, ...] = (
@@ -184,13 +190,24 @@ class RuntimeCapabilities:
     backend: str = "unknown"
     capabilities: Dict[str, str] = field(default_factory=default_capabilities_map)
     capability_sources: Dict[str, str] = field(default_factory=dict)
+    capability_methods: Dict[str, str] = field(default_factory=dict)
     raw_metadata: Dict[str, Any] = field(default_factory=dict)
-    def set_capability(self, key: str, state: str, source: Optional[str] = None) -> None:
+    def set_capability(
+        self,
+        key: str,
+        state: str,
+        source: Optional[str] = None,
+        method: Optional[str] = None,
+    ) -> None:
         self.capabilities[key] = state
         if source:
             self.capability_sources[key] = source
+        if method:
+            self.capability_methods[key] = method
     def get_capability(self, key: str) -> str:
         return self.capabilities.get(key, CAPABILITY_UNKNOWN)
+    def get_capability_method(self, key: str) -> str:
+        return self.capability_methods.get(key, CAPABILITY_METHOD_UNKNOWN)
     def to_dict(self, *, include_raw: bool = False) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
             "provider": self.provider,
@@ -201,6 +218,8 @@ class RuntimeCapabilities:
             "capabilities": dict(self.capabilities),
             "capability_sources": dict(self.capability_sources),
         }
+        if self.capability_methods:
+            payload["capability_methods"] = dict(self.capability_methods)
         if include_raw:
             payload["raw_metadata"] = dict(self.raw_metadata)
         return payload
@@ -214,6 +233,7 @@ class RuntimeCapabilities:
             for k, v in raw_caps.items():
                 caps[str(k)] = str(v)
         sources = data.get("capability_sources")
+        methods = data.get("capability_methods")
         raw_meta = data.get("raw_metadata")
         return cls(
             provider=str(data.get("provider") or "unknown"),
@@ -223,6 +243,7 @@ class RuntimeCapabilities:
             backend=str(data.get("backend") or "unknown"),
             capabilities=caps,
             capability_sources=dict(sources) if isinstance(sources, dict) else {},
+            capability_methods=dict(methods) if isinstance(methods, dict) else {},
             raw_metadata=dict(raw_meta) if isinstance(raw_meta, dict) else {},
         )
 

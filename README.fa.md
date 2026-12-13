@@ -4,7 +4,7 @@
 
 <p align="center"><strong>ارکستراتور خودکار و فازبندی‌شده برای اجرای پروژه‌های واقعی روی مدل‌های محلی سازگار با OpenAI API</strong></p>
 
-<p align="center"><a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.8"><img src="https://img.shields.io/badge/Release-v1.4.8-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-220%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#شروع-سریع"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-0F766E?style=flat-square" alt="Interface" /></a></p>
+<p align="center"><a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.9"><img src="https://img.shields.io/badge/Release-v1.4.9-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-255%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#شروع-سریع"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-0F766E?style=flat-square" alt="Interface" /></a></p>
 
 <p align="center"><a href="README.md"><strong>English</strong></a> &nbsp;|&nbsp; <strong>فارسی</strong> &nbsp;|&nbsp; <a href="CHANGELOG.md"><strong>تاریخچه تغییرات (Changelog)</strong></a></p>
 
@@ -34,6 +34,12 @@
 
 ---
 
+## تغییرات نسخه v1.4.9
+- **سازگاری کامل با APIهای OpenAI-Compatible و ایزوله‌سازی Strata:** حذف کامل نشت CLI محلی و پروب‌های اختصاصی Strata (`/props`، `/slots`، `/status`، `/tokenize`، `/metrics`، `/unload`) هنگام اتصال به سرورهای کلود یا سرورهای محلی غیر-Strata (مانند LM Studio، Bionic، Ollama و vLLM).
+- **مدیریت دقیق خطاهای HTTP بر اساس Endpoint و Retry محدود پارامترها:** توقف سریع (Fail-Fast) روی خطاهای قطعی `401`/`403`/`404`/`405`/`501` در `/chat/completions`، تفکیک `404`/`405` در `/models` از آمادگی چت، رعایت هدر `Retry-After` در خطای `429` بدون ارسال پروب اضافی، و تکرار محدود و ثبت‌شده برای پارامترهای اختیاری ردشده (`stream_options`، `seed`، `reasoning_effort`، `reasoning_budget_tokens`، `max_tokens` به `max_completion_tokens` و fallback ابزار در حالت `auto`).
+- **مستحکم‌سازی استریم SSE و فراخوانی چندابزاری:** تشخیص خطاهای میانهٔ استریم و استریم‌های بریده‌شده/ناقص، حفظ هویت مستقل چند `tool_call` حتی بدون فیلد `index`، و پشتیبانی ایمن از `arguments` دیکشنری در پاسخ‌های استریم، غیر-استریم و `turn_executor.py`.
+- **سانسور هدفمند اعتبارنامه‌ها و تله‌متری افزایشی:** حذف اعتبارنامه‌های URL و پروکسی از `usage.json` و تنظیمات خروجی، سانسور کلیدها و توکن‌ها در `journal.json` با حفظ کامل تاریخچهٔ مکالمه برای Crash Recovery، و افزودن فیلدهای `provider_category`، `sanitized_endpoint`، `telemetry_status` و `provider_error_counts` به `usage.json`.
+- **۳۵ تست جدید قطعی با Mock HTTP/SSE Server (مجموع `255 passed`):** پوشش کامل سازگاری پروایدرها، حالت‌های لبهٔ SSE، مسیریابی پروکسی، امنیت/سانسور و سازگاری با `v1.4.8`، به‌همراه سند طراحی [مسیریابی ترکیبی نسخهٔ `v1.5.0`](docs/v1.5.0-hybrid-routing-design.md).
 ## تغییرات نسخه v1.4.8
 - **افزایش صحت منطق استدلال و نمونه‌برداری Qwen4:** جلوگیری از ارسال هم‌زمان `reasoning_effort` و `reasoning_budget_tokens` روی موتورهای تأییدشدهٔ Strata Qwen4 با خطای شفاف پیش از درخواست HTTP، حذف خودکار پروفایل Thinking-mode هنگام `reasoning_effort="none"` (با حفظ `sampling_overrides` صریح کاربر)، و رد کردن مقادیر غیرمتناهی (`NaN`/`Infinity`) یا بولی در تنظیمات نمونه‌برداری.
 - **تفکیک دقیق تشخیص `/metrics` (`unavailable` در برابر `unsupported`):** باقی ماندن قابلیت `metrics_json` در حالت `unknown` هنگام بازگشت صفحهٔ HTML از پروکسی Strata Desktop، بدنهٔ خالی، JSON نامعتبر یا خطای شبکه (تخصیص `unsupported` صرفاً به خطاهای قطعی غیر-HTML مانند `404`/`405`/`501`) به همراه ثبت فیلد تشخیصی پاک‌سازی‌شدهٔ `strata_metrics_fetch` در `usage.json` و گزارش نهایی.
@@ -173,7 +179,7 @@ pip install -e .
 
 <div dir="rtl">
 
-یا فایل `.whl` آماده را مستقیماً از بخش [GitHub Releases](https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.8) دریافت و نصب کنید.
+یا فایل `.whl` آماده را مستقیماً از بخش [GitHub Releases](https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.9) دریافت و نصب کنید.
 
 ### ۲. اجرای LAPO
 

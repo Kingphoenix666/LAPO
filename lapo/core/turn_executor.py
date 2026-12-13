@@ -133,7 +133,16 @@ def handle_tool_turn(
         if is_native:
             raw_args = (tc.get("function") or {}).get("arguments") or "{}"
             try:
-                fn_args = json.loads(raw_args, strict=False)
+                if isinstance(raw_args, dict):
+                    fn_args = dict(raw_args)
+                    raw_args = json.dumps(fn_args, ensure_ascii=False)
+                elif raw_args is None or (isinstance(raw_args, str) and not raw_args.strip()):
+                    fn_args = {}
+                    raw_args = "{}"
+                else:
+                    fn_args = json.loads(raw_args, strict=False)
+                    if not isinstance(fn_args, dict):
+                        raise json.JSONDecodeError("Tool arguments must decode to a JSON object", str(raw_args), 0)
                 consecutive_json_errors = 0
                 orch.events.emit(
                     EventType.TOOL_CALL,

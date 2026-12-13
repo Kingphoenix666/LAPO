@@ -52,4 +52,4 @@ jobs:
           .\_ci_venv\Scripts\python.exe -m pip install --upgrade pip
           $whl = (Get-ChildItem dist\*.whl | Select-Object -First 1).FullName
           .\_ci_venv\Scripts\python.exe -m pip install $whl
-          .\_ci_venv\Scripts\python.exe -c "import pathlib, shutil, sys, lapo, lapo_app; scripts_dir = str(pathlib.Path(sys.executable).parent); exe = shutil.which('lapo', path=scripts_dir); assert lapo.__version__ == '1.4.8', lapo.__version__; assert exe, f'lapo CLI not found in {scripts_dir}'; print('SMOKE_OK', lapo.__version__, exe)"
+          .\_ci_venv\Scripts\python.exe -c "import pathlib, shutil, sys, lapo, lapo_app; scripts_dir = str(pathlib.Path(sys.executable).parent); exe = shutil.which('lapo', path=scripts_dir); assert lapo.__version__ == '1.4.9', lapo.__version__; assert exe, f'lapo CLI not found in {scripts_dir}'; print('SMOKE_OK', lapo.__version__, exe)"

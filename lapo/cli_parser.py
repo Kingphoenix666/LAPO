@@ -168,12 +168,12 @@ def _add_exec_args(p: argparse.ArgumentParser) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="lapo",
-        description="Local AI Project Orchestrator (LAPO) — Multi-phase supervisory engine for local LLMs.",
+        description="Local AI Project Orchestrator (LAPO) — Multi-phase supervisory engine for Local AI & OpenAI-compatible APIs.",
     )
     parser.add_argument("--version", action="version", version=f"lapo {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_models = sub.add_parser("models", help="List installed Strata models and active API models.")
+    p_models = sub.add_parser("models", help="List active API models (plus local Strata models when applicable).")
     p_models.add_argument("--url", default=DEFAULT_API_BASE_URL, help="API Base URL (e.g. http://127.0.0.1:5678/v1)")
     p_models.add_argument("--api-key", default=DEFAULT_API_KEY)
     p_scan = sub.add_parser(

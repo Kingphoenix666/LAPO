@@ -103,7 +103,7 @@ class LapoMainWindow:
         # 2. Clean & Compact Session Strip
         cfg_strip = ttk.Frame(self.root, padding=(12, 2, 12, 6))
         cfg_strip.pack(fill="x", side="top")
-        f_srv = ttk.LabelFrame(cfg_strip, text=" 1. Strata / Local API & Model ", padding=8)
+        f_srv = ttk.LabelFrame(cfg_strip, text=" 1. API Endpoint & Model (Local / Cloud) ", padding=8)
         f_srv.pack(side="left", fill="both", expand=True, padx=(0, 6))
         r0 = ttk.Frame(f_srv, style="Panel.TFrame")
         r0.pack(fill="x", pady=(0, 5))

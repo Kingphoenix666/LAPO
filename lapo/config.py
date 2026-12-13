@@ -193,6 +193,30 @@ def format_token_count(tokens: int) -> str:
     return str(tokens)
 
 
+
+def _sanitize_export_url(raw_url: Optional[str]) -> Optional[str]:
+    if raw_url is None:
+        return None
+    text = str(raw_url).strip()
+    if not text:
+        return text
+    try:
+        from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+        parts = urlsplit(text)
+        netloc = parts.netloc.rsplit("@", 1)[-1] if "@" in parts.netloc else parts.netloc
+        sensitive = {
+            "api_key", "apikey", "api-key", "key", "token", "access_token",
+            "auth", "authorization", "secret", "password", "passwd", "x-api-key",
+        }
+        query = ""
+        if parts.query:
+            kept = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k.strip().lower() not in sensitive]
+            query = urlencode(kept)
+        return urlunsplit((parts.scheme, netloc, parts.path, query, ""))
+    except Exception:
+        return text
+
+
 def normalize_api_base_url(url: str) -> str:
     cleaned = (url or "").strip().rstrip("/")
     if not cleaned:
@@ -921,7 +945,7 @@ class RuntimeConfig:
         out: Dict[str, Any] = {
             "workspace_dir": str(self.workspace_dir),
             "skills_dir": str(self.skills_dir) if self.skills_dir else None,
-            "api_base_url": self.api_base_url,
+            "api_base_url": _sanitize_export_url(self.api_base_url),
             "model_name": self.model_name,
             "context_setting": self.context_setting,
             "compaction_threshold_pct": self.compaction_threshold_pct,
@@ -956,8 +980,8 @@ class RuntimeConfig:
             "read_timeout_s": self.read_timeout_s,
             "max_api_retries": self.max_api_retries,
             "retry_backoff_s": self.retry_backoff_s,
-            "primary_proxy": self.primary_proxy,
-            "fallback_proxy": self.fallback_proxy,
+            "primary_proxy": _sanitize_export_url(self.primary_proxy),
+            "fallback_proxy": _sanitize_export_url(self.fallback_proxy),
             "route_api_via_proxy": self.route_api_via_proxy,
             "allowed_commands": list(self.allowed_commands),
             "terminal": self.terminal.to_dict(),
