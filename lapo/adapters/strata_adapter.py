@@ -1047,7 +1047,7 @@ class StrataAdapter:
         else:
             tok_exact = False
         cli_bin = _resolve_cli_binary("strata") if (allow_local_probes and not non_strata_api) else None
-        cli_versions = self._query_strata_cli_versions() if cli_bin else {"app": None, "control": None}
+        cli_versions = self._query_strata_cli_versions() if (allow_local_probes and not non_strata_api) else {"app": None, "control": None}
         component_versions: Dict[str, Optional[str]] = {
             "app": cli_versions.get("app"),
             "control": cli_versions.get("control"),
