@@ -16,6 +16,7 @@ from lapo import __version__
 from lapo.adapters.strata_adapter import StrataAdapter
 from lapo.cli_config import (
     _cli_event_printer,
+    CliEventPrinter,
     _cli_final_review,
     _cli_manual_approval,
     _cli_terminal_approval,
@@ -456,7 +457,7 @@ def cmd_run_or_resume(args: argparse.Namespace, is_resume: bool) -> int:
         flush=True,
     )
     bus = EventBus()
-    bus.subscribe(_cli_event_printer)
+    bus.subscribe(CliEventPrinter(total_phases=len(phases) if phases else None))
 
     interactive = not getattr(args, "non_interactive", False)
     orch = ProjectOrchestrator(

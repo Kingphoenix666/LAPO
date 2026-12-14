@@ -4,6 +4,8 @@ loading helpers for LAPO.
 """
 
 from __future__ import annotations
+import os
+import re
 
 import argparse
 import sys
@@ -22,6 +24,80 @@ def _cli_event_printer(evt: OrchestratorEvent) -> None:
         sys.stdout.flush()
     else:
         print(f"\n[{evt.type.value.upper()}] {evt.message}", flush=True)
+
+def _set_terminal_title(title: str) -> None:
+    """Best-effort update of the terminal/console window title."""
+    try:
+        if os.name == "nt":
+            import ctypes
+            ctypes.windll.kernel32.SetConsoleTitleW(title)
+        elif sys.stdout.isatty():
+            sys.stdout.write(f"\x1b]0;{title}\x07")
+            sys.stdout.flush()
+    except Exception:
+        pass
+class CliEventPrinter:
+    """Stateful CLI event printer showing the active phase badge and updating terminal title."""
+    _RE_ACTIVE = re.compile(r"Active\s+Phase\s+(\d+)\s*/\s*(\d+)\s*:\s*(.+)$", re.IGNORECASE)
+    _RE_TRANS = re.compile(r"Transitioned\s+to\s+Phase\s+(\d+)\s*:\s*(.+)$", re.IGNORECASE)
+    _RE_GENERIC = re.compile(r"Phase\s+(\d+)\s*/\s*(\d+)", re.IGNORECASE)
+    def __init__(self, total_phases: int | None = None) -> None:
+        self.phase_id: int | None = None
+        self.total_phases: int | None = total_phases
+        self.phase_name: str = ""
+        if total_phases:
+            _set_terminal_title(f"LAPO | Starting ({total_phases} phases)")
+    def _update_phase_from_event(self, evt: OrchestratorEvent) -> None:
+        msg = str(evt.message or "").strip()
+        data = evt.data if isinstance(evt.data, dict) else {}
+        updated = False
+        if "total_phases" in data and isinstance(data["total_phases"], int):
+            self.total_phases = data["total_phases"]
+        if "next_phase_id" in data and isinstance(data["next_phase_id"], int):
+            self.phase_id = data["next_phase_id"]
+            self.phase_name = str(data.get("next_phase_name") or self.phase_name)
+            updated = True
+        elif "phase_id" in data and isinstance(data["phase_id"], int):
+            self.phase_id = data["phase_id"]
+            self.phase_name = str(data.get("phase_name") or self.phase_name)
+            updated = True
+        m_act = self._RE_ACTIVE.search(msg)
+        if m_act:
+            self.phase_id = int(m_act.group(1))
+            self.total_phases = int(m_act.group(2))
+            self.phase_name = m_act.group(3).strip()
+            updated = True
+        else:
+            m_tr = self._RE_TRANS.search(msg)
+            if m_tr:
+                self.phase_id = int(m_tr.group(1))
+                self.phase_name = m_tr.group(2).strip()
+                updated = True
+            else:
+                m_gen = self._RE_GENERIC.search(msg)
+                if m_gen:
+                    self.phase_id = int(m_gen.group(1))
+                    self.total_phases = int(m_gen.group(2))
+                    updated = True
+        if updated and self.phase_id is not None:
+            badge = f"P{self.phase_id}/{self.total_phases}" if self.total_phases else f"P{self.phase_id}"
+            title = f"LAPO | {badge}: {self.phase_name}" if self.phase_name else f"LAPO | {badge}"
+            _set_terminal_title(title)
+    def _phase_suffix(self) -> str:
+        if self.phase_id is None:
+            return ""
+        if self.total_phases:
+            return f"-P{self.phase_id}/{self.total_phases}"
+        return f"-P{self.phase_id}"
+    def __call__(self, evt: OrchestratorEvent) -> None:
+        if evt.type == EventType.PHASE_CHANGED:
+            self._update_phase_from_event(evt)
+        if evt.type in (EventType.THINKING_DELTA, EventType.CONTENT_DELTA):
+            sys.stdout.write(evt.message)
+            sys.stdout.flush()
+        else:
+            tag = f"{evt.type.value.upper()}{self._phase_suffix()}"
+            print(f"\n[{tag}] {evt.message}", flush=True)
 
 
 def _interactive_phase_wizard() -> List[Dict[str, Any]]:
@@ -255,6 +331,35 @@ def _load_config_from_args(args: argparse.Namespace) -> Tuple[RuntimeConfig, Opt
         bkp_data["max_total_mb"] = args.backup_max_total_mb
     if bkp_data:
         file_data["backup"] = bkp_data
+
+    # 5. Structured LayaConfig overrides (v1.5.0 Experiment C — optional)
+    laya_data: Dict[str, Any] = dict(file_data.get("laya")) if isinstance(file_data.get("laya"), dict) else {}
+    if getattr(args, "laya_mode", None):
+        laya_data["mode"] = args.laya_mode
+    if getattr(args, "laya_url", None):
+        laya_data["base_url"] = args.laya_url
+    if getattr(args, "laya_timeout", None) is not None:
+        laya_data["timeout_s"] = args.laya_timeout
+    if getattr(args, "laya_token", None):
+        laya_data["token"] = args.laya_token
+    if getattr(args, "laya_auto_start", False):
+        laya_data["auto_start"] = True
+    if getattr(args, "laya_sidecar_python", None):
+        laya_data["sidecar_python"] = args.laya_sidecar_python
+    if getattr(args, "laya_sidecar_script", None):
+        laya_data["sidecar_script"] = args.laya_sidecar_script
+    if getattr(args, "laya_calibration", None):
+        laya_data["calibration_path"] = args.laya_calibration
+    if getattr(args, "laya_apply_reasoning", False):
+        laya_data["apply_reasoning_control"] = True
+    if getattr(args, "laya_block_destructive", False):
+        laya_data["block_destructive"] = True
+    if getattr(args, "laya_allow_certain_review", False):
+        laya_data["allow_certain_review_effort"] = True
+    if getattr(args, "laya_skip_clean_ps_post", False):
+        laya_data["skip_clean_ps_post"] = True
+    if laya_data:
+        file_data["laya"] = laya_data
 
     cfg = RuntimeConfig.from_dict(file_data)
     return cfg, phases

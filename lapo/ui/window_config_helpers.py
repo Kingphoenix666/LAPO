@@ -3,6 +3,7 @@ Configuration, SettingsDialog, RollbackDialog, and project-config import/export
 helpers for `LapoMainWindow`.
 """
 from __future__ import annotations
+from lapo.supervision.models import LayaConfig
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox
@@ -51,6 +52,7 @@ def default_project_settings_state(user_settings: UserSettings) -> Dict[str, Any
         "allowed_commands": [],
         "terminal": TerminalConfig.from_dict(user_settings.default_terminal.to_dict()),
         "backup": BackupConfig.from_dict(user_settings.default_backup.to_dict()),
+        "laya": LayaConfig.from_dict(user_settings.default_laya.to_safe_dict()),
     }
 def apply_config_dict_to_state(win: Any, data: Dict[str, Any]) -> None:
     if data.get("api_base_url"):
@@ -103,6 +105,7 @@ def apply_config_dict_to_state(win: Any, data: Dict[str, Any]) -> None:
             "allowed_commands": list(cfg.allowed_commands),
             "terminal": cfg.terminal,
             "backup": cfg.backup,
+            "laya": cfg.laya,
         }
     )
 def load_workspace_project_settings(win: Any, workspace_dir: Path, silent: bool = False) -> bool:
@@ -184,6 +187,7 @@ def build_runtime_config(win: Any, require_model: bool = True) -> RuntimeConfig:
         allowed_commands=list(s["allowed_commands"]),
         terminal=TerminalConfig.from_dict(s["terminal"].to_dict()),
         backup=BackupConfig.from_dict(s["backup"].to_dict()),
+        laya=(s["laya"].clone() if isinstance(s.get("laya"), LayaConfig) else LayaConfig.from_dict(s.get("laya"))),
     )
 def open_settings_dialog(win: Any, initial_tab: int = 0) -> None:
     is_running = win._is_execution_active()
@@ -210,6 +214,9 @@ def open_settings_dialog(win: Any, initial_tab: int = 0) -> None:
     if save_defaults:
         win.user_settings.default_terminal = TerminalConfig.from_dict(win._settings_state["terminal"].to_dict())
         win.user_settings.default_backup = BackupConfig.from_dict(win._settings_state["backup"].to_dict())
+        laya_cur = win._settings_state.get("laya")
+        if isinstance(laya_cur, LayaConfig):
+            win.user_settings.default_laya = LayaConfig.from_dict(laya_cur.to_safe_dict())
     win._persist_user_settings()
     if win._is_execution_active() and win._orchestrator is not None:
         try:
@@ -229,7 +236,8 @@ def open_settings_dialog(win: Any, initial_tab: int = 0) -> None:
     elif not win._is_execution_active():
         win.monitor.append_activity(
             f"[SETTINGS] Updated \u2014 Terminal: {win._settings_state['terminal'].display_badge()} | "
-            f"Backup: {win._settings_state['backup'].display_badge()}",
+            f"Backup: {win._settings_state['backup'].display_badge()} | "
+            f"Laya: {(win._settings_state.get('laya') or LayaConfig()).display_badge()}",
             "info",
         )
 def open_rollback_dialog(win: Any, parent_override: Optional[tk.Misc] = None) -> None:

@@ -62,13 +62,15 @@ class TerminalRunner:
         self,
         config: RuntimeConfig,
         event_bus: Optional[EventBus] = None,
-    ) -> None:
+        laya_supervisor: Optional[Any] = None,
+) -> None:
         self.config = config
         self.workspace_root = config.workspace_dir.resolve()
         self.events = event_bus or EventBus()
         self._audit_lock = threading.Lock()
         self._approval_state_lock = threading.Lock()
         self._auto_approve_low_risk_phases: set[int] = set()
+        self.laya_supervisor = laya_supervisor
     def enable_low_risk_auto_approve_for_phase(self, phase_id: int) -> None:
         with self._approval_state_lock:
             self._auto_approve_low_risk_phases.add(int(phase_id))
@@ -178,10 +180,11 @@ class TerminalRunner:
         risk_level: str,
         risk_reasons: List[str],
         approval_callback: Optional[TerminalApprovalCallback],
+        force_approval: bool = False,
     ) -> Tuple[str, str]:
         if profile != "approved_full_access":
             return "auto_trusted", "Trusted Full Access profile"
-        if risk_level == "LOW" and self.is_low_risk_auto_approved(phase_id):
+        if not force_approval and risk_level == "LOW" and self.is_low_risk_auto_approved(phase_id):
             return (
                 "auto_approved_low_risk",
                 f"Auto-approved LOW-risk command for Phase {phase_id}",
@@ -281,6 +284,8 @@ class TerminalRunner:
         timeout_s: Optional[int] = None,
         stop_event: Optional[threading.Event] = None,
         approval_callback: Optional[TerminalApprovalCallback] = None,
+        phase_title: str = "",
+        objective: str = "",
     ) -> VerificationCommandResult:
         """
         Executes a command under `approved_full_access` or `trusted_full_access`.
@@ -303,6 +308,64 @@ class TerminalRunner:
         candidates = resolve_shell_candidates(term_cfg.shell, cmd_clean)
         resolved_shell = candidates[0][1]
 
+        laya_pre_meta: Optional[Dict[str, Any]] = None
+        force_approval = False
+        if self.laya_supervisor is not None and self.laya_supervisor.is_enabled():
+            laya_pre_dec, laya_pre_pol = self.laya_supervisor.supervise_powershell_pre(
+                command=cmd_clean,
+                cwd=str(self.workspace_root),
+                phase_id=phase_id,
+                phase_title=phase_title,
+                objective=objective,
+                deterministic_risk=risk_level,
+                deterministic_reasons=risk_reasons,
+            )
+            risk_level = laya_pre_pol.risk_level
+            risk_reasons = laya_pre_pol.risk_reasons
+            force_approval = laya_pre_pol.force_approval
+            laya_pre_meta = {
+                "mode": self.laya_supervisor.mode,
+                "ok": laya_pre_dec.ok,
+                "risk_category": laya_pre_dec.risk_category,
+                "decision": laya_pre_dec.decision,
+                "route": laya_pre_dec.route,
+                "abstain": laya_pre_dec.abstain,
+                "unbound": laya_pre_dec.unbound,
+                "latency_ms": laya_pre_dec.latency_ms,
+                "applied": laya_pre_pol.applied,
+                "hard_block": laya_pre_pol.hard_block,
+                "force_approval": laya_pre_pol.force_approval,
+                "policy_note": laya_pre_pol.policy_note,
+                "error_kind": laya_pre_dec.error_kind,
+            }
+            if laya_pre_pol.hard_block:
+                self.append_audit_record(
+                    {
+                        "phase_id": phase_id,
+                        "profile": profile,
+                        "shell": resolved_shell,
+                        "cwd": str(self.workspace_root),
+                        "command": cmd_clean,
+                        "risk_level": risk_level,
+                        "risk_reasons": risk_reasons,
+                        "approval_decision": "blocked_by_laya",
+                        "approval_note": laya_pre_pol.block_reason,
+                        "laya_pre": laya_pre_meta,
+                        "exit_code": -1,
+                        "passed": False,
+                        "duration_s": 0.0,
+                        "timed_out": False,
+                        "stopped_by_user": False,
+                        "process_tree_killed": False,
+                    }
+                )
+                self.events.emit(
+                    EventType.TERMINAL_EXECUTED,
+                    f"[TERMINAL BLOCKED BY LAYA] {self.sanitize_text(cmd_clean)[:120]} ({laya_pre_pol.block_reason})",
+                    level="warning",
+                )
+                raise PermissionError(f"TERMINAL_COMMAND_BLOCKED_BY_LAYA: {laya_pre_pol.block_reason}")
+
         approval_decision, approval_note = self._enforce_approval_gate(
             cmd_clean=cmd_clean,
             resolved_shell=resolved_shell,
@@ -312,6 +375,7 @@ class TerminalRunner:
             risk_level=risk_level,
             risk_reasons=risk_reasons,
             approval_callback=approval_callback,
+            force_approval=force_approval,
         )
 
         start_mono = time.monotonic()
@@ -438,7 +502,32 @@ class TerminalRunner:
             except Exception:
                 pass
 
-        res._terminal_meta = {  # type: ignore[attr-defined]
+        laya_post_meta: Optional[Dict[str, Any]] = None
+        if self.laya_supervisor is not None and self.laya_supervisor.is_enabled():
+            laya_post_dec, laya_post_guid = self.laya_supervisor.supervise_powershell_post(
+                command=cmd_clean,
+                phase_id=phase_id,
+                exit_code=exit_code,
+                stdout=full_stdout,
+                stderr=full_stderr,
+                timed_out=timed_out,
+            )
+            laya_post_meta = {
+                "mode": self.laya_supervisor.mode,
+                "ok": laya_post_dec.ok,
+                "outcome": laya_post_dec.outcome,
+                "route": laya_post_dec.route,
+                "abstain": laya_post_dec.abstain,
+                "unbound": laya_post_dec.unbound,
+                "latency_ms": laya_post_dec.latency_ms,
+                "requires_attention": laya_post_guid.requires_attention,
+                "advisory_note": laya_post_guid.advisory_note,
+                "error_kind": laya_post_dec.error_kind,
+            }
+            if laya_post_guid.requires_attention:
+                self.events.emit(EventType.LOG, laya_post_guid.advisory_note, level="warning")
+
+        terminal_meta: Dict[str, Any] = {
             "profile": profile,
             "shell": resolved_shell,
             "risk_level": risk_level,
@@ -449,28 +538,36 @@ class TerminalRunner:
             "job_object_assigned": job_assigned,
             "audit_log": f".orchestrator/logs/{self.AUDIT_FILENAME}",
         }
+        if laya_pre_meta is not None:
+            terminal_meta["laya_pre"] = laya_pre_meta
+        if laya_post_meta is not None:
+            terminal_meta["laya_post"] = laya_post_meta
+        res._terminal_meta = terminal_meta  # type: ignore[attr-defined]
 
-        self.append_audit_record(
-            {
-                "phase_id": phase_id,
-                "profile": profile,
-                "shell": resolved_shell,
-                "cwd": str(self.workspace_root),
-                "command": cmd_clean,
-                "risk_level": risk_level,
-                "risk_reasons": risk_reasons,
-                "approval_decision": approval_decision,
-                "approval_note": approval_note,
-                "exit_code": exit_code,
-                "passed": res.passed,
-                "duration_s": dur,
-                "timed_out": timed_out,
-                "stopped_by_user": stopped_by_user,
-                "process_tree_killed": tree_killed,
-                "job_object_assigned": job_assigned,
-                "full_output_path": full_log_rel,
-            }
-        )
+        audit_rec: Dict[str, Any] = {
+            "phase_id": phase_id,
+            "profile": profile,
+            "shell": resolved_shell,
+            "cwd": str(self.workspace_root),
+            "command": cmd_clean,
+            "risk_level": risk_level,
+            "risk_reasons": risk_reasons,
+            "approval_decision": approval_decision,
+            "approval_note": approval_note,
+            "exit_code": exit_code,
+            "passed": res.passed,
+            "duration_s": dur,
+            "timed_out": timed_out,
+            "stopped_by_user": stopped_by_user,
+            "process_tree_killed": tree_killed,
+            "job_object_assigned": job_assigned,
+            "full_output_path": full_log_rel,
+        }
+        if laya_pre_meta is not None:
+            audit_rec["laya_pre"] = laya_pre_meta
+        if laya_post_meta is not None:
+            audit_rec["laya_post"] = laya_post_meta
+        self.append_audit_record(audit_rec)
 
         status_lbl = "OK" if res.passed else ("TIMEOUT" if timed_out else ("STOPPED" if stopped_by_user else f"EXIT {exit_code}"))
         self.events.emit(

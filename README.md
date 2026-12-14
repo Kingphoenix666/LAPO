@@ -4,7 +4,7 @@
 
 <p align="center"><strong>Long-horizon, phase-gated autonomous coding orchestrator for local OpenAI-compatible LLMs</strong></p>
 
-<p align="center"><a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.9"><img src="https://img.shields.io/badge/Release-v1.4.9-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-255%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-0F766E?style=flat-square" alt="Interface" /></a></p>
+<p align="center"><a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.5.0"><img src="https://img.shields.io/badge/Release-v1.5.0-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-255%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-0F766E?style=flat-square" alt="Interface" /></a></p>
 
 <p align="center"><strong>English</strong> &nbsp;|&nbsp; <a href="README.fa.md"><strong>فارسی (Persian)</strong></a> &nbsp;|&nbsp; <a href="CHANGELOG.md"><strong>Changelog</strong></a></p>
 
@@ -31,6 +31,14 @@ Instead of letting a local model overwrite large files, drift out of context, or
 | **Strata HotRod Profiles** | Built-in inference presets (`gyro_m_256k_native`, `gyro_m_512k`, `coder_iq1_m_128k`, `coder_iq1_m_64k`, `coder_iq1_m_64k_mtp_int8`) with live engine telemetry. |
 
 ---
+
+## What's New in v1.5.0
+
+- **Optional Laya Supervisor Integration (`disabled` / `shadow` / `active`):** Adds a locally hosted, CPU-only supervisory sidecar (`tools/laya_sidecar/server.py`) running in an isolated Python virtual environment (`.venv_laya`) over loopback HTTP — integrated alongside Qwen4 without requiring Strata modifications in the tested `0.1.79` / `0.2.31` setup.
+- **Adaptive Qwen4 `reasoning_effort` Control (Opt-In):** Maps calibrated Laya task complexity (`SIMPLE` / `NORMAL` / `COMPLEX` / `CRITICAL`) to existing Qwen4 `reasoning_effort` levels while keeping LAPO as the orchestration and policy authority.
+- **PowerShell Pre/Post Supervision & Safe Fallback:** Adds an optional supervisory signal before and after PowerShell commands (with command caching and optional fast-skip for clean `exit_code=0` outputs). Deterministic LAPO security policies remain authoritative, and sidecar unavailability falls back safely to baseline LAPO behavior.
+- **GUI & CLI Controls:** Adds the **Laya Supervision** tab in `SettingsDialog`, a live `Laya:` status badge in the main window footer, full `--laya-*` CLI flags, active phase badges (`[LOG-P#/N]`) in CLI logs, and live terminal window title updates.
+- **Strata SSE Keep-Alive Fix:** Fixes streaming SSE parsing when servers emit leading `: keep-alive` heartbeat lines.
 
 ## What's New in v1.4.9
 - **Universal OpenAI-Compatible Transport & Strata Isolation:** Strict gating prevents local `strata` CLI queries and Strata-only HTTP probes (`/props`, `/slots`, `/status`, `/tokenize`, `/metrics`, `/unload`) from leaking onto remote cloud APIs or non-Strata local servers (LM Studio, Bionic, Ollama, vLLM).
@@ -173,7 +181,7 @@ cd LAPO---Local-Ai-Project-Orchestrator
 pip install -e .
 ```
 
-Or install a prebuilt `.whl` directly from [GitHub Releases](https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.9).
+Or install a prebuilt `.whl` directly from [GitHub Releases](https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.5.0).
 
 ### 2. Launch LAPO
 
@@ -226,3 +234,97 @@ pytest -q
 ## Compatibility
 
 Works with any **OpenAI-compatible `/v1/chat/completions` endpoint**, including **Strata Engine**, **llama.cpp server**, **Ollama**, and **LM Studio**.
+
+---
+
+<!-- LAPO_V150_LAYA_START -->
+## Laya Supervision Layer (v1.5.0)
+LAPO v1.5.0 introduces an optional, locally hosted **Laya Supervisor** sidecar that provides calibrated supervisory decisions alongside Qwen4 without requiring modifications to Strata in the tested integration (`Strata engine 0.1.79` / `app 0.2.31`).
+### Responsibility Boundaries
+- **Qwen4 (Primary LLM):** Remains responsible for reasoning, code generation, debugging, and project edits on GPU.
+- **Laya (Supervisory Decision Engine):** Runs on CPU in an isolated virtual environment (`.venv_laya`) and returns structured task-complexity and PowerShell risk/outcome decisions over loopback HTTP. Laya does **not** replace Qwen4 and does **not** generate or verify code.
+- **LAPO (Orchestrator & Policy Authority):** Remains responsible for phase orchestration, file locking, verification, backup/rollback, audit logs, and final policy enforcement.
+### 1. Supervision Modes
+| Mode | Behavior | Effect on Qwen4 & Terminal | Recommended Use |
+| :--- | :--- | :--- | :--- |
+| **`disabled`** *(default)* | Laya is off; no sidecar is started. | None (standard LAPO behavior). | Default for all existing workflows. |
+| **`shadow`** | Observe-only mode. Logs decisions to `.orchestrator/logs/laya_supervision.jsonl`. | **Never changes** `reasoning_effort` and **never blocks** commands. | Verifying sidecar health and auditing decisions before enabling active control. |
+| **`active`** | Applies opt-in supervisory policies (effort mapping and/or PowerShell escalation/blocking). | Scales Qwen4 `reasoning_effort` per phase and adds supervisory checks around PowerShell execution. | Workloads where adaptive effort and terminal auditing are desired. |
+### 2. Isolated Sidecar Setup
+Keep Laya in its own virtual environment so its dependencies remain isolated from LAPO's main Python runtime. `tools/laya_sidecar/server.py` uses Python's standard-library `ThreadingHTTPServer` and calls `laya.Agent(vegaml=True, device=self.device)`.
+```powershell
+# 1. Create an isolated Python 3.11 virtual environment inside the LAPO directory
+py -3.11 -m venv .venv_laya
+# 2. Install pinned CPU sidecar dependencies (verified environment)
+.\.venv_laya\Scripts\pip.exe install -r tools\laya_sidecar\requirements.txt
+```
+- **Tested environment:** Python `3.11.9`, `laya 0.6.0`, `vegaml 0.20.8`, `torch 2.15.0+cpu`, `transformers 5.27.1`, default Vega repository `nandakishorm/vega-U`. Other compatible versions may work, though only this combination was tested for v1.5.0.
+- **Calibration artifact:** Bundled at `tools/laya_sidecar/artifacts/cal_combined.json` (a directory bundle containing `calibration.json`, `heads.npz`, and `manifest.json`).
+### 3. Configuration, Defaults & Security Boundaries
+| Setting (`LayaConfig`) | Code Default | Tested Active Profile | Notes |
+| :--- | :--- | :--- | :--- |
+| `mode` | `"disabled"` | `"active"` | Loopback-only (`127.0.0.1` / `localhost`). |
+| `base_url` | `http://127.0.0.1:47910` | `http://127.0.0.1:47910` | Non-loopback URLs are rejected by validation. |
+| `timeout_s` / `health_timeout_s` | `8.0` / `2.5` | `20.0` / `2.5` | `15`–`20 s` is recommended on CPU for initial warm-up. |
+| `device` / `cpu_threads` | `"cpu"` / `4` | `"cpu"` / `4` | Keeps GPU VRAM dedicated to the primary LLM. |
+| `auto_start` | `false` | `true` | Automatically starts/stops the isolated sidecar subprocess. |
+| `apply_reasoning_control` | `false` | `true` | Opt-in (`active` mode only). |
+| `allow_certain_review_effort` | `false` | `true` | Opt-in: required for effort mapping when calibration returns `route="review"`. |
+| `apply_powershell_guard` | `true` | `true` | Adds pre/post supervisory checks with in-memory pre-check caching. |
+| `block_destructive` | `false` | `false` | **Disabled by default.** Only hard-blocks reliable `auto` + `BLOCK` decisions when explicitly enabled. |
+| `skip_clean_ps_post` | `false` | `true` | When enabled, clean `exit_code=0` commands with empty `stderr` skip the post-check call. |
+| `effort_map` | `low / medium / high / xhigh` | `medium / medium / high / xhigh` | Maps `SIMPLE / NORMAL / COMPLEX / CRITICAL` to Qwen4 `reasoning_effort`. |
+**Security & Fallback Guarantees:**
+- Laya is an **additional supervisory signal**; LAPO's deterministic terminal policy (`restricted` / `approved_full_access` / `trusted_full_access`, allowlists, and lock protection) remains authoritative.
+- Destructive/privileged command hard-blocking is **off by default** (`block_destructive=false`); when off, high-risk Laya assessments escalate risk and force approval rather than hard-blocking.
+- If the sidecar is unavailable, times out, or returns an invalid payload, LAPO falls back safely to baseline behavior and **never** silently authorizes commands that deterministic LAPO policy would restrict.
+- Optional `X-Laya-Token` secrets are never persisted in `UserSettings` safe exports.
+### 4. GUI & CLI Usage
+**Desktop GUI (`py -3.11 -m lapo.cli gui`):**
+1. Open **Settings -> Laya Supervision**.
+2. Set **Mode** to `shadow` (observe only) or `active`, set **Timeout (s)** to `20.0`, and check **Auto-start isolated CPU sidecar subprocess**.
+3. Click **Auto-Detect Local LAPO Sidecar Paths** to fill `.venv_laya\Scripts\python.exe`, `tools\laya_sidecar\server.py`, and `tools\laya_sidecar\artifacts\cal_combined.json`.
+4. Choose your opt-in Active policies and effort map, then click **Apply & Save**. The footer badge displays the active state (e.g., `Laya: Active (Effort+PS-Guard)` or `Laya: Shadow`).
+**Terminal CLI (Active Mode example):**
+```powershell
+py -3.11 -m lapo.cli run `
+  --workspace .\path\to\workspace `
+  --model qwen4-35b-a3b-gsq-rco-iq3_xxs `
+  --laya-mode active `
+  --laya-auto-start `
+  --laya-timeout 20 `
+  --laya-sidecar-python .\.venv_laya\Scripts\python.exe `
+  --laya-sidecar-script .\tools\laya_sidecar\server.py `
+  --laya-calibration .\tools\laya_sidecar\artifacts\cal_combined.json `
+  --laya-apply-reasoning `
+  --laya-allow-certain-review `
+  --laya-skip-clean-ps-post
+```
+**Terminal CLI (Shadow Mode — observe & log only):**
+```powershell
+py -3.11 -m lapo.cli run `
+  --workspace .\path\to\workspace `
+  --model qwen4-35b-a3b-gsq-rco-iq3_xxs `
+  --laya-mode shadow `
+  --laya-auto-start `
+  --laya-timeout 20 `
+  --laya-sidecar-python .\.venv_laya\Scripts\python.exe `
+  --laya-sidecar-script .\tools\laya_sidecar\server.py `
+  --laya-calibration .\tools\laya_sidecar\artifacts\cal_combined.json
+```
+> CLI flags available: `--laya-mode`, `--laya-url`, `--laya-timeout`, `--laya-token`, `--laya-auto-start`, `--laya-sidecar-python`, `--laya-sidecar-script`, `--laya-calibration`, `--laya-apply-reasoning`, `--laya-allow-certain-review`, `--laya-block-destructive`, and `--laya-skip-clean-ps-post`.
+### 5. Initial Laya Experiments (Preliminary)
+Actual effectiveness depends on the primary model, Strata API support, calibration data, workload structure, and configuration. Full measurements, per-phase tables, and known limitations are documented in **[docs/benchmarks/laya-validation.md](docs/benchmarks/laya-validation.md)**.
+- **Flower (9-phase Three.js workload, `N=1` controlled comparison):** In one internal controlled run on `qwen4-35b-a3b-gsq-rco-iq3_xxs` (Strata `0.1.79`), Laya Active reduced wall-clock time by **63.5%** (8,376 s -> 3,061 s), reasoning tokens by **92.7%** (421,611 -> 30,801), and completion tokens by **75.7%** (559,135 -> 136,096), with **0** thought-watchdog triggers vs **2** in baseline. These are workload-specific preliminary results from one run, not universal guarantees.
+- **OpsDesk (independent 9-phase non-Flower web app, Active run only):** Completed all 9 phases in 2,310.6 s with 0 retries/errors/watchdogs, 95.7 s total real CPU sidecar overhead (4.1% of wall-clock across 58 uncached sidecar calls, 0 timeouts), and **86/86 passing Node.js unit and static-contract tests** (`node --test tests/opsdesk.test.mjs`). **Important limitation:** Browser interaction testing was **not** passed — manual testing found that the New Incident UI action did not work (also observed in an independent reference build; root cause not yet isolated), browser CSV export remains unverified, and a known CSV date-header case-mismatch defect exists in the generated app. Browser E2E validation (e.g., Playwright) remains future work.
+<!-- LAPO_V150_LAYA_END -->
+
+---
+
+<!-- LAPO_ROADMAP_START -->
+## Roadmap (Upcoming Releases)
+The following capabilities are planned for upcoming post-v1.5.0 releases (not yet included in v1.5.0):
+- **MCP Server Integration (Upcoming Feature):** First-class **Model Context Protocol (MCP) Server** support to expose LAPO's orchestration, phase/lock state, verification hooks, and workspace tools through a standardized MCP interface for external editors, IDE agents, and tool ecosystems.
+- **Expanded Laya Calibration & Benchmarks:** Broader calibration datasets for `task_supervision` and `powershell_pre` (moving more predictions onto fitted `auto` confidence bands) plus multi-trial (`N>1`) benchmark repeatability.
+- **Automated Browser E2E Validation:** Playwright-based end-to-end verification suites for generated web applications (including OpsDesk UI and CSV round-trip checks).
+<!-- LAPO_ROADMAP_END -->

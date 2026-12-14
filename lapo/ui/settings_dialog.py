@@ -4,6 +4,7 @@ Supports both idle full configuration and Live Mid-Run Mode (hot-reloading proxi
 timeouts, terminal profile, and backup schedule without stopping execution).
 """
 from __future__ import annotations
+from lapo.supervision.models import DEFAULT_EFFORT_MAP, DEFAULT_LAYA_BASE_URL, SUPPORTED_LAYA_MODES, LayaConfig
 import re
 import threading
 import tkinter as tk
@@ -75,6 +76,7 @@ class SettingsDialog(tk.Toplevel):
         self._build_ui(initial_tab=initial_tab)
         self._refresh_terminal_state()
         self._refresh_backup_state()
+        self._refresh_laya_state()
         self.bind("<Escape>", lambda _e: self._on_cancel())
         self.protocol("WM_DELETE_WINDOW", self._on_cancel)
     def _center_on_parent(self, parent: tk.Misc, width: int, height: int) -> None:
@@ -166,6 +168,31 @@ class SettingsDialog(tk.Toplevel):
         self.var_bkp_max_total = tk.StringVar(value="" if bkp.max_total_mb is None else str(bkp.max_total_mb))
         self.var_bkp_excludes = tk.StringVar(value=", ".join(bkp.exclude_patterns))
         self.var_bkp_path_preview = tk.StringVar(value="")
+        # --- Tab 4: Laya Supervision ---
+        laya_raw = state.get("laya")
+        laya = laya_raw if isinstance(laya_raw, LayaConfig) else LayaConfig.from_dict(
+            laya_raw if isinstance(laya_raw, dict) else None
+        )
+        self.var_laya_mode = tk.StringVar(value=laya.mode)
+        self.var_laya_url = tk.StringVar(value=laya.base_url)
+        self.var_laya_timeout = tk.StringVar(value=str(laya.timeout_s))
+        self.var_laya_threads = tk.StringVar(value=str(laya.cpu_threads))
+        self.var_laya_token = tk.StringVar(value=laya.token)
+        self.var_laya_auto_start = tk.BooleanVar(value=laya.auto_start)
+        self.var_laya_python = tk.StringVar(value=str(laya.sidecar_python or ""))
+        self.var_laya_script = tk.StringVar(value=str(laya.sidecar_script or ""))
+        self.var_laya_calibration = tk.StringVar(value=str(laya.calibration_path or ""))
+        self.var_laya_apply_reasoning = tk.BooleanVar(value=laya.apply_reasoning_control)
+        self.var_laya_allow_certain_review = tk.BooleanVar(value=laya.allow_certain_review_effort)
+        self.var_laya_apply_ps_guard = tk.BooleanVar(value=laya.apply_powershell_guard)
+        self.var_laya_block_destructive = tk.BooleanVar(value=laya.block_destructive)
+        self.var_laya_skip_clean_ps_post = tk.BooleanVar(value=laya.skip_clean_ps_post)
+        emap = dict(DEFAULT_EFFORT_MAP)
+        emap.update(laya.effort_map or {})
+        self.var_laya_eff_simple = tk.StringVar(value=emap["SIMPLE"])
+        self.var_laya_eff_normal = tk.StringVar(value=emap["NORMAL"])
+        self.var_laya_eff_complex = tk.StringVar(value=emap["COMPLEX"])
+        self.var_laya_eff_critical = tk.StringVar(value=emap["CRITICAL"])
         self.var_save_project_file = tk.BooleanVar(value=bool(self.workspace_dir))
         self.var_save_user_defaults = tk.BooleanVar(value=False)
     def _build_ui(self, initial_tab: int = 0) -> None:
@@ -185,7 +212,7 @@ class SettingsDialog(tk.Toplevel):
             chk_proj.configure(state="disabled")
         ttk.Checkbutton(
             footer_opts,
-            text="Also save Terminal & Backup policies as global User Defaults",
+            text="Also save Terminal, Backup & Laya policies as global User Defaults",
             variable=self.var_save_user_defaults,
             style="Bg.TCheckbutton",
         ).pack(anchor="w")
@@ -212,15 +239,18 @@ class SettingsDialog(tk.Toplevel):
         tab_general = ttk.Frame(self.notebook, style="Panel.TFrame", padding=10)
         tab_terminal = ttk.Frame(self.notebook, style="Panel.TFrame", padding=10)
         tab_backup = ttk.Frame(self.notebook, style="Panel.TFrame", padding=10)
+        tab_laya = ttk.Frame(self.notebook, style="Panel.TFrame", padding=10)
         self.notebook.add(tab_general, text="  General & Engine  ")
         self.notebook.add(tab_terminal, text="  Terminal & Security  ")
         self.notebook.add(tab_backup, text="  Backup & Rollback  ")
+        self.notebook.add(tab_laya, text="  Laya Supervision  ")
         self._build_general_tab(tab_general)
         self._build_terminal_tab(tab_terminal)
         self._build_backup_tab(tab_backup)
+        self._build_laya_tab(tab_laya)
         if self.running_mode:
             self._apply_running_mode_locks()
-        safe_idx = max(0, min(2, int(initial_tab)))
+        safe_idx = max(0, min(3, int(initial_tab)))
         self.notebook.select(safe_idx)
     # ------------------------------------------------------------------
     # Tab 1: General & Engine
@@ -558,6 +588,172 @@ class SettingsDialog(tk.Toplevel):
     # ------------------------------------------------------------------
     # Dynamic UI helpers
     # ------------------------------------------------------------------
+    # ------------------------------------------------------------------
+    # Tab 4: Laya Supervision (v1.5.0)
+    # ------------------------------------------------------------------
+    def _build_laya_tab(self, parent: ttk.Frame) -> None:
+        self._laya_dynamic_widgets: List[tk.Widget] = []
+        self._laya_active_only_widgets: List[tk.Widget] = []
+        f_conn = ttk.LabelFrame(parent, text=" Supervision Mode & Local Sidecar ", padding=8)
+        f_conn.pack(fill="x", pady=(0, 8))
+        r1 = ttk.Frame(f_conn, style="Panel.TFrame")
+        r1.pack(fill="x", pady=2)
+        ttk.Label(r1, text="Mode:").pack(side="left")
+        self.combo_laya_mode = ttk.Combobox(
+            r1, textvariable=self.var_laya_mode, values=SUPPORTED_LAYA_MODES, state="readonly", width=11
+        )
+        self.combo_laya_mode.pack(side="left", padx=(4, 12))
+        self.combo_laya_mode.bind("<<ComboboxSelected>>", lambda _e: self._refresh_laya_state())
+        ttk.Label(r1, text="Sidecar URL (loopback):").pack(side="left")
+        self.entry_laya_url = ttk.Entry(r1, textvariable=self.var_laya_url, width=26)
+        self.entry_laya_url.pack(side="left", padx=(4, 12))
+        ttk.Label(r1, text="Timeout (s):").pack(side="left")
+        self.entry_laya_timeout = ttk.Entry(r1, textvariable=self.var_laya_timeout, width=6)
+        self.entry_laya_timeout.pack(side="left", padx=(4, 10))
+        ttk.Label(r1, text="CPU Threads:").pack(side="left")
+        self.entry_laya_threads = ttk.Entry(r1, textvariable=self.var_laya_threads, width=4)
+        self.entry_laya_threads.pack(side="left", padx=(4, 0))
+        r2 = ttk.Frame(f_conn, style="Panel.TFrame")
+        r2.pack(fill="x", pady=(4, 0))
+        self.chk_laya_auto_start = ttk.Checkbutton(
+            r2, text="Auto-start isolated CPU sidecar subprocess", variable=self.var_laya_auto_start
+        )
+        self.chk_laya_auto_start.pack(side="left", padx=(0, 14))
+        ttk.Label(r2, text="Optional X-Laya-Token:").pack(side="left")
+        self.entry_laya_token = ttk.Entry(r2, textvariable=self.var_laya_token, width=22, show="*")
+        self.entry_laya_token.pack(side="left", padx=(4, 0))
+        f_paths = ttk.LabelFrame(parent, text=" Sidecar Runtime & Calibration Artifacts ", padding=8)
+        f_paths.pack(fill="x", pady=(0, 8))
+        path_rows = (
+            ("Sidecar Python:", self.var_laya_python, "Select Laya Python Executable"),
+            ("Sidecar Script:", self.var_laya_script, "Select tools/laya_sidecar/server.py"),
+            ("Calibration Path:", self.var_laya_calibration, "Select Laya Calibration Artifact Folder"),
+        )
+        for lbl, var, title in path_rows:
+            row = ttk.Frame(f_paths, style="Panel.TFrame")
+            row.pack(fill="x", pady=2)
+            ttk.Label(row, text=lbl, width=16).pack(side="left")
+            ent = ttk.Entry(row, textvariable=var)
+            ent.pack(side="left", fill="x", expand=True, padx=(4, 6))
+            btn = ttk.Button(
+                row, text="Browse...", command=lambda v=var, t=title: self._browse_laya_file(v, t)
+            )
+            btn.pack(side="left")
+            self._laya_dynamic_widgets.extend([ent, btn])
+        r_auto = ttk.Frame(f_paths, style="Panel.TFrame")
+        r_auto.pack(fill="x", pady=(4, 0))
+        self.btn_laya_autodetect = ttk.Button(
+            r_auto, text="Auto-Detect Local LAPO Sidecar Paths", command=self._autodetect_laya_paths
+        )
+        self.btn_laya_autodetect.pack(side="left")
+        ttk.Label(
+            r_auto,
+            text="  (Fills .venv_laya, tools/laya_sidecar/server.py & cal_combined.json if found)",
+            style="Muted.TLabel",
+        ).pack(side="left")
+        f_pol = ttk.LabelFrame(parent, text=" Active Supervision Policies & Effort Map ", padding=8)
+        f_pol.pack(fill="x", pady=(0, 4))
+        self.chk_laya_reasoning = ttk.Checkbutton(
+            f_pol,
+            text="Apply dynamic Qwen4 reasoning_effort control (Active mode)",
+            variable=self.var_laya_apply_reasoning,
+        )
+        self.chk_laya_reasoning.pack(anchor="w", pady=1)
+        self.chk_laya_certain = ttk.Checkbutton(
+            f_pol,
+            text="Allow effort mapping on calibrated certain 'review' predictions (recommended for Experiment C savings)",
+            variable=self.var_laya_allow_certain_review,
+        )
+        self.chk_laya_certain.pack(anchor="w", pady=1)
+        self.chk_laya_ps_guard = ttk.Checkbutton(
+            f_pol,
+            text="Supervise PowerShell commands (pre/post guardrails with command caching)",
+            variable=self.var_laya_apply_ps_guard,
+        )
+        self.chk_laya_ps_guard.pack(anchor="w", pady=1)
+        self.chk_laya_block_dest = ttk.Checkbutton(
+            f_pol,
+            text="Hard-block reliable DESTRUCTIVE / PRIVILEGED PowerShell commands",
+            variable=self.var_laya_block_destructive,
+        )
+        self.chk_laya_block_dest.pack(anchor="w", pady=1)
+        self.chk_laya_skip_clean = ttk.Checkbutton(
+            f_pol,
+            text="Fast-skip post-check on clean exit_code=0 PowerShell commands (reduces CPU overhead)",
+            variable=self.var_laya_skip_clean_ps_post,
+        )
+        self.chk_laya_skip_clean.pack(anchor="w", pady=(1, 6))
+        r_map = ttk.Frame(f_pol, style="Panel.TFrame")
+        r_map.pack(fill="x", pady=2)
+        ttk.Label(r_map, text="Effort Map:").pack(side="left", padx=(0, 8))
+        effort_opts = ("none", "low", "medium", "high", "xhigh")
+        self._laya_effort_combos: List[ttk.Combobox] = []
+        for label, var in (
+            ("SIMPLE:", self.var_laya_eff_simple),
+            ("NORMAL:", self.var_laya_eff_normal),
+            ("COMPLEX:", self.var_laya_eff_complex),
+            ("CRITICAL:", self.var_laya_eff_critical),
+        ):
+            ttk.Label(r_map, text=label).pack(side="left", padx=(4, 2))
+            cb = ttk.Combobox(r_map, textvariable=var, values=effort_opts, state="readonly", width=8)
+            cb.pack(side="left", padx=(0, 8))
+            self._laya_effort_combos.append(cb)
+        self._laya_dynamic_widgets.extend([
+            self.entry_laya_url,
+            self.entry_laya_timeout,
+            self.entry_laya_threads,
+            self.chk_laya_auto_start,
+            self.entry_laya_token,
+            self.btn_laya_autodetect,
+            self.chk_laya_ps_guard,
+            self.chk_laya_skip_clean,
+        ])
+        self._laya_active_only_widgets.extend([
+            self.chk_laya_reasoning,
+            self.chk_laya_certain,
+            self.chk_laya_block_dest,
+            *self._laya_effort_combos,
+        ])
+    def _browse_laya_file(self, target_var: tk.StringVar, title: str) -> None:
+        if "Folder" in title or "Calibration" in title:
+            chosen = filedialog.askdirectory(title=title, parent=self)
+        else:
+            chosen = filedialog.askopenfilename(title=title, parent=self)
+        if chosen:
+            target_var.set(chosen)
+    def _autodetect_laya_paths(self) -> None:
+        repo_root = Path(__file__).resolve().parents[2]
+        cand_py = repo_root / ".venv_laya" / "Scripts" / "python.exe"
+        cand_script = repo_root / "tools" / "laya_sidecar" / "server.py"
+        cand_cal = repo_root / "tools" / "laya_sidecar" / "artifacts" / "cal_combined.json"
+        if cand_py.is_file():
+            self.var_laya_python.set(str(cand_py))
+        if cand_script.is_file():
+            self.var_laya_script.set(str(cand_script))
+        if cand_cal.exists():
+            self.var_laya_calibration.set(str(cand_cal))
+    def _refresh_laya_state(self) -> None:
+        mode = (self.var_laya_mode.get() or "disabled").strip().lower()
+        enabled = mode != "disabled" and not self.running_mode
+        active = mode == "active" and not self.running_mode
+        if self.running_mode:
+            try:
+                self.combo_laya_mode.configure(state="disabled")
+            except Exception:
+                pass
+        for w in getattr(self, "_laya_dynamic_widgets", []):
+            try:
+                w.configure(state="normal" if enabled else "disabled")
+            except Exception:
+                pass
+        for w in getattr(self, "_laya_active_only_widgets", []):
+            try:
+                if isinstance(w, ttk.Combobox):
+                    w.configure(state="readonly" if active else "disabled")
+                else:
+                    w.configure(state="normal" if active else "disabled")
+            except Exception:
+                pass
     def _apply_running_mode_locks(self) -> None:
         """Locks structural/context settings mid-run while keeping proxies, terminal, timeouts & backup live."""
         for w in (
@@ -774,6 +970,27 @@ class SettingsDialog(tk.Toplevel):
             self.var_bkp_max_total.set("")
             self.var_bkp_excludes.set(", ".join(DEFAULT_BACKUP_EXCLUDES))
             self._refresh_backup_state()
+        elif idx == 3:
+            default_laya = LayaConfig()
+            self.var_laya_mode.set(default_laya.mode)
+            self.var_laya_url.set(default_laya.base_url)
+            self.var_laya_timeout.set(str(default_laya.timeout_s))
+            self.var_laya_threads.set(str(default_laya.cpu_threads))
+            self.var_laya_token.set("")
+            self.var_laya_auto_start.set(default_laya.auto_start)
+            self.var_laya_python.set("")
+            self.var_laya_script.set("")
+            self.var_laya_calibration.set("")
+            self.var_laya_apply_reasoning.set(default_laya.apply_reasoning_control)
+            self.var_laya_allow_certain_review.set(default_laya.allow_certain_review_effort)
+            self.var_laya_apply_ps_guard.set(default_laya.apply_powershell_guard)
+            self.var_laya_block_destructive.set(default_laya.block_destructive)
+            self.var_laya_skip_clean_ps_post.set(default_laya.skip_clean_ps_post)
+            self.var_laya_eff_simple.set(DEFAULT_EFFORT_MAP["SIMPLE"])
+            self.var_laya_eff_normal.set(DEFAULT_EFFORT_MAP["NORMAL"])
+            self.var_laya_eff_complex.set(DEFAULT_EFFORT_MAP["COMPLEX"])
+            self.var_laya_eff_critical.set(DEFAULT_EFFORT_MAP["CRITICAL"])
+            self._refresh_laya_state()
     def _collect_and_validate(self) -> Dict[str, Any]:
         pct_raw = float(self.var_compaction_pct.get().strip())
         pct_ratio = pct_raw / 100.0 if pct_raw > 1.0 else pct_raw
@@ -816,6 +1033,28 @@ class SettingsDialog(tk.Toplevel):
             for line in self.txt_allowed_commands.get("1.0", "end-1c").splitlines()
             if line.strip()
         ]
+        laya_cfg = LayaConfig(
+            mode=self.var_laya_mode.get().strip(),
+            base_url=self.var_laya_url.get().strip() or DEFAULT_LAYA_BASE_URL,
+            timeout_s=float(self.var_laya_timeout.get().strip() or "8.0"),
+            cpu_threads=int(self.var_laya_threads.get().strip() or "4"),
+            token=self.var_laya_token.get().strip(),
+            auto_start=bool(self.var_laya_auto_start.get()),
+            sidecar_python=self.var_laya_python.get().strip() or None,
+            sidecar_script=self.var_laya_script.get().strip() or None,
+            calibration_path=self.var_laya_calibration.get().strip() or None,
+            apply_reasoning_control=bool(self.var_laya_apply_reasoning.get()),
+            allow_certain_review_effort=bool(self.var_laya_allow_certain_review.get()),
+            apply_powershell_guard=bool(self.var_laya_apply_ps_guard.get()),
+            block_destructive=bool(self.var_laya_block_destructive.get()),
+            skip_clean_ps_post=bool(self.var_laya_skip_clean_ps_post.get()),
+            effort_map={
+                "SIMPLE": self.var_laya_eff_simple.get().strip(),
+                "NORMAL": self.var_laya_eff_normal.get().strip(),
+                "COMPLEX": self.var_laya_eff_complex.get().strip(),
+                "CRITICAL": self.var_laya_eff_critical.get().strip(),
+            },
+        )
         validated = RuntimeConfig(
             workspace_dir=self.workspace_dir or Path.cwd(),
             context_setting=self.var_context.get().strip() or "auto",
@@ -852,6 +1091,7 @@ class SettingsDialog(tk.Toplevel):
             allowed_commands=allowed_cmds,
             terminal=terminal_cfg,
             backup=backup_cfg,
+            laya=laya_cfg,
         )
         return {
             "profile": self.var_profile.get().strip() or "custom",
@@ -889,6 +1129,7 @@ class SettingsDialog(tk.Toplevel):
             "allowed_commands": list(validated.allowed_commands),
             "terminal": validated.terminal,
             "backup": validated.backup,
+            "laya": validated.laya,
             "save_project_file": bool(self.var_save_project_file.get()),
             "save_user_defaults": bool(self.var_save_user_defaults.get()),
         }

@@ -108,11 +108,17 @@ class VerificationManager:
     bootstrap, and performs unattended smart auto-verification.
     """
 
-    def __init__(self, config: RuntimeConfig, event_bus: Optional[EventBus] = None) -> None:
+    def __init__(
+        self,
+        config: RuntimeConfig,
+        event_bus: Optional[EventBus] = None,
+        laya_supervisor: Optional[Any] = None,
+    ) -> None:
         self.config = config
         self.workspace_root = config.workspace_dir.resolve()
         self.events = event_bus or EventBus()
-        self.terminal_runner = TerminalRunner(config, event_bus=self.events)
+        self.laya_supervisor = laya_supervisor
+        self.terminal_runner = TerminalRunner(config, event_bus=self.events, laya_supervisor=laya_supervisor)
         self.last_suite_result: Optional[VerificationSuiteResult] = None
 
     def _build_subprocess_env(self, active_proxy_override: Optional[str] = None) -> Dict[str, str]:

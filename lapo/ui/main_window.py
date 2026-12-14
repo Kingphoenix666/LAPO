@@ -4,6 +4,7 @@ Delegates settings/config/rollback flows to `window_config_helpers.py` and async
 execution/model-discovery/event-polling flows to `session_controller.py`.
 """
 from __future__ import annotations
+from lapo.supervision.models import LayaConfig
 import threading
 import tkinter as tk
 from pathlib import Path
@@ -66,6 +67,7 @@ class LapoMainWindow:
         self.var_policy_summary = tk.StringVar(value="")
         self.var_term_badge = tk.StringVar(value="")
         self.var_bkp_badge = tk.StringVar(value="")
+        self.var_laya_badge = tk.StringVar(value="")
         ws_initial = self._get_workspace_path_safe()
         if ws_initial and ws_initial.is_dir():
             self._load_workspace_project_settings(ws_initial, silent=True)
@@ -175,7 +177,9 @@ class LapoMainWindow:
         self.lbl_term_badge = ttk.Label(footer, textvariable=self.var_term_badge, style="Badge.TLabel")
         self.lbl_term_badge.pack(side="left", padx=(0, 6))
         self.lbl_bkp_badge = ttk.Label(footer, textvariable=self.var_bkp_badge, style="Badge.TLabel")
-        self.lbl_bkp_badge.pack(side="left", padx=(0, 10))
+        self.lbl_bkp_badge.pack(side="left", padx=(0, 6))
+        self.lbl_laya_badge = ttk.Label(footer, textvariable=self.var_laya_badge, style="Badge.TLabel")
+        self.lbl_laya_badge.pack(side="left", padx=(0, 10))
         ttk.Label(footer, textvariable=self.var_status, style="Bg.TLabel").pack(side="right")
         # 4. Main Split Workspace
         paned = ttk.PanedWindow(self.root, orient="horizontal")
@@ -253,6 +257,13 @@ class LapoMainWindow:
         else:
             self.lbl_term_badge.configure(style="Badge.TLabel")
         self.lbl_bkp_badge.configure(style="Badge.TLabel" if bkp.enabled else "WarnBadge.TLabel")
+        laya_raw = self._settings_state.get("laya")
+        laya = laya_raw if isinstance(laya_raw, LayaConfig) else LayaConfig.from_dict(laya_raw if isinstance(laya_raw, dict) else None)
+        self.var_laya_badge.set(f"Laya: {laya.display_badge()}")
+        if laya.mode == "shadow":
+            self.lbl_laya_badge.configure(style="WarnBadge.TLabel")
+        else:
+            self.lbl_laya_badge.configure(style="Badge.TLabel")
     def toggle_theme(self) -> None:
         next_name = "light" if self.theme.current["name"] == "dark" else "dark"
         self.theme.apply(next_name)

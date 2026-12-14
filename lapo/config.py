@@ -21,6 +21,7 @@ from lapo.models import (
     normalize_reasoning_effort,
     read_json_safe,
 )
+from lapo.supervision.models import LayaConfig, SUPPORTED_LAYA_MODES
 
 
 ContextSetting = Union[str, int]  # "auto" or integer token ceiling
@@ -632,6 +633,7 @@ class UserSettings:
     last_route_api_via_proxy: bool = False
     default_terminal: TerminalConfig = field(default_factory=TerminalConfig)
     default_backup: BackupConfig = field(default_factory=BackupConfig)
+    default_laya: LayaConfig = field(default_factory=LayaConfig)
 
     def __post_init__(self) -> None:
         self.theme = "light" if str(self.theme).strip().lower() == "light" else "dark"
@@ -656,6 +658,7 @@ class UserSettings:
             "last_route_api_via_proxy": self.last_route_api_via_proxy,
             "default_terminal": self.default_terminal.to_dict(),
             "default_backup": self.default_backup.to_dict(),
+            "default_laya": self.default_laya.to_safe_dict(),
         }
 
     @classmethod
@@ -671,6 +674,10 @@ class UserSettings:
             bkp = BackupConfig.from_dict(data.get("default_backup"))
         except ValueError:
             bkp = BackupConfig()
+        try:
+            laya = LayaConfig.from_dict(data.get("default_laya"))
+        except ValueError:
+            laya = LayaConfig()
         return cls(
             theme=str(data.get("theme", "dark")),
             font_size=int(data.get("font_size", 10)),
@@ -682,6 +689,7 @@ class UserSettings:
             last_route_api_via_proxy=bool(data.get("last_route_api_via_proxy", False)),
             default_terminal=term,
             default_backup=bkp,
+            default_laya=laya,
         )
 
 
@@ -783,6 +791,7 @@ class RuntimeConfig:
     # v1.3.0 structured Terminal & Backup/Rollback policies (shared GUI/CLI source of truth)
     terminal: TerminalConfig = field(default_factory=TerminalConfig)
     backup: BackupConfig = field(default_factory=BackupConfig)
+    laya: LayaConfig = field(default_factory=LayaConfig)
 
     def __post_init__(self) -> None:
         self.workspace_dir = Path(self.workspace_dir).expanduser().resolve()
@@ -805,6 +814,8 @@ class RuntimeConfig:
             self.terminal = TerminalConfig.from_dict(self.terminal)
         if isinstance(self.backup, dict):
             self.backup = BackupConfig.from_dict(self.backup)
+        if isinstance(self.laya, dict):
+            self.laya = LayaConfig.from_dict(self.laya)
 
         # Keep legacy boolean flag synchronized with structured terminal.locked_file_policy
         if not self.auto_restore_locked_on_terminal and self.terminal.locked_file_policy == "auto_restore":
@@ -995,6 +1006,8 @@ class RuntimeConfig:
             out["sampling_overrides"] = dict(self.sampling_overrides)
         if self.strata_qwen4_effort_opt_in:
             out["strata_qwen4_effort_opt_in"] = True
+        if self.laya.is_configured():
+            out["laya"] = self.laya.to_safe_dict()
         return out
 
     @classmethod
@@ -1030,6 +1043,12 @@ class RuntimeConfig:
             backup_raw
             if isinstance(backup_raw, BackupConfig)
             else BackupConfig.from_dict(backup_raw if isinstance(backup_raw, dict) else None)
+        )
+        laya_raw = data.get("laya")
+        laya_cfg = (
+            laya_raw
+            if isinstance(laya_raw, LayaConfig)
+            else LayaConfig.from_dict(laya_raw if isinstance(laya_raw, dict) else None)
         )
 
         return cls(
@@ -1095,4 +1114,5 @@ class RuntimeConfig:
             live_request_poll_s=float(data.get("live_request_poll_s", 1.0)),
             terminal=terminal,
             backup=backup,
+            laya=laya_cfg,
         )

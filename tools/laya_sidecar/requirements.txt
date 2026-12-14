@@ -1,0 +1,9 @@
+# Isolated Laya CPU sidecar runtime dependencies (tested on Python 3.11.9, Windows)
+# Install inside .venv_laya — do NOT install into LAPO's main environment.
+# Note: server.py uses Python's stdlib ThreadingHTTPServer (no FastAPI/Uvicorn required).
+--extra-index-url https://download.pytorch.org/whl/cpu
+laya==0.6.0
+vegaml==0.20.8
+torch==2.15.0+cpu
+transformers==5.27.1
+numpy==2.4.6

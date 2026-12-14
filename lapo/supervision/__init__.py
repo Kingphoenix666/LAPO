@@ -1,0 +1,50 @@
+"""Optional, isolated Laya Supervisor package for LAPO v1.5.0 (Experiment C)."""
+from lapo.supervision.client import LayaSidecarClient, LayaSidecarManager
+from lapo.supervision.models import (
+    DEFAULT_EFFORT_MAP,
+    DEFAULT_LAYA_BASE_URL,
+    LayaConfig,
+    LayaHealthStatus,
+    PS_DECISION_VALUES,
+    PS_POST_OUTCOME_VALUES,
+    PS_RISK_VALUES,
+    PowerShellPostDecision,
+    PowerShellPreDecision,
+    SUPPORTED_LAYA_MODES,
+    TASK_COMPLEXITY_VALUES,
+    TaskSupervisionDecision,
+    validate_loopback_base_url,
+)
+from lapo.supervision.policy import (
+    MergedPowerShellPolicy,
+    PostExecutionGuidance,
+    TaskEffortResolution,
+    evaluate_powershell_post_policy,
+    merge_powershell_pre_policy,
+    resolve_task_reasoning_effort,
+)
+from lapo.supervision.supervisor import LayaSupervisor
+__all__ = [
+    "DEFAULT_EFFORT_MAP",
+    "DEFAULT_LAYA_BASE_URL",
+    "LayaConfig",
+    "LayaHealthStatus",
+    "LayaSidecarClient",
+    "LayaSidecarManager",
+    "LayaSupervisor",
+    "MergedPowerShellPolicy",
+    "PS_DECISION_VALUES",
+    "PS_POST_OUTCOME_VALUES",
+    "PS_RISK_VALUES",
+    "PostExecutionGuidance",
+    "PowerShellPostDecision",
+    "PowerShellPreDecision",
+    "SUPPORTED_LAYA_MODES",
+    "TASK_COMPLEXITY_VALUES",
+    "TaskEffortResolution",
+    "TaskSupervisionDecision",
+    "evaluate_powershell_post_policy",
+    "merge_powershell_pre_policy",
+    "resolve_task_reasoning_effort",
+    "validate_loopback_base_url",
+]

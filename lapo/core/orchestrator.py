@@ -38,6 +38,7 @@ from lapo.core.orchestrator_session import (
     inject_live_requests_if_any,
 )
 from lapo.core.phase_gate import execute_phase_completion_gate
+from lapo.supervision import LayaSupervisor
 from lapo.core.phase_manager import PhaseManager
 from lapo.core.recovery_manager import RecoveryManager
 from lapo.core.terminal_runner import TerminalApprovalCallback
@@ -85,7 +86,10 @@ class ProjectOrchestrator:
         self.adapter = StrataAdapter(config, event_bus=self.events)
         self.phase_manager = PhaseManager(config)
         self.lock_manager = FileLockManager(config, event_bus=self.events)
-        self.verification_manager = VerificationManager(config, event_bus=self.events)
+        self.laya_supervisor = LayaSupervisor(config.laya, logs_dir=config.logs_dir, event_bus=self.events)
+        self.verification_manager = VerificationManager(
+            config, event_bus=self.events, laya_supervisor=self.laya_supervisor
+        )
         self.live_request_manager = LiveRequestManager(config, event_bus=self.events)
         self.recovery_manager = RecoveryManager(config)
         self.backup_manager = BackupManager(config, event_bus=self.events)
@@ -515,6 +519,9 @@ class ProjectOrchestrator:
         if not self.config.model_name:
             raise RuntimeError("No target model selected and server returned no active models.")
 
+        if self.laya_supervisor.is_enabled():
+            self.laya_supervisor.ensure_ready()
+
         self.context_manager.update_detected_capacity(inspection.detected_context_tokens)
         if (
             self.config.context_setting != "auto"
@@ -636,6 +643,18 @@ class ProjectOrchestrator:
                     phase_effort=getattr(current_active, "reasoning_effort", None),
                     phase_budget_tokens=getattr(current_active, "reasoning_budget_tokens", None),
                 )
+                if self.laya_supervisor.is_enabled():
+                    _, laya_effort_res = self.laya_supervisor.supervise_task(
+                        phase_id=current_active.id,
+                        phase_title=current_active.name,
+                        description=str(getattr(current_active, "prompt", "") or current_active.name),
+                        context_note=f"phase_mode={getattr(current_active, 'phase_mode', 'implement')}",
+                        base_effort=eff_effort,
+                        base_budget_tokens=eff_budget,
+                        verified_qwen4_runtime=self.adapter._is_verified_strata_qwen4_runtime(),
+                        awaiting_compaction=awaiting_compaction,
+                    )
+                    eff_effort = laya_effort_res.effective_effort
                 result = self.adapter.chat_completion(
                     messages=self._messages,
                     max_tokens=self.context_manager.compute_dynamic_max_tokens(active_tokens, for_compaction=awaiting_compaction),
@@ -882,6 +901,10 @@ class ProjectOrchestrator:
             self.events.emit(EventType.ERROR, f"[ORCHESTRATOR ERROR] {err}", level="error")
             raise
         finally:
+            try:
+                self.laya_supervisor.shutdown()
+            except Exception:
+                pass
             self.live_request_manager.stop_watcher()
             self._running = False
 

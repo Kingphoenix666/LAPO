@@ -2194,7 +2194,7 @@ class StrataAdapter:
                     resp.raise_for_status()
                     ctype = (resp.headers.get("Content-Type") or "").lower()
                     used_sse_stream = False
-                    if used_sse_stream:
+                    if stream and "text/event-stream" in ctype:
                         used_sse_stream = True
                         wd_limit = (
                             int(getattr(self.config, "thought_watchdog_max_chars", 0))
@@ -2209,7 +2209,11 @@ class StrataAdapter:
                         )
                     else:
                         raw_body_text = resp.content.decode("utf-8", errors="replace").strip()
-                        if stream and raw_body_text.startswith("data:"):
+                        if stream and (
+                            "text/event-stream" in ctype
+                            or raw_body_text.startswith(("data:", ":", "event:"))
+                            or "\ndata:" in raw_body_text
+                        ):
                             used_sse_stream = True
                             wd_limit = (
                                 int(getattr(self.config, "thought_watchdog_max_chars", 0))

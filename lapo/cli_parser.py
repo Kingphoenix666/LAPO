@@ -18,6 +18,7 @@ from lapo.config import (
     SUPPORTED_LOCKED_FILE_POLICIES,
     SUPPORTED_TERMINAL_PROFILES,
     SUPPORTED_TERMINAL_SHELLS,
+    SUPPORTED_LAYA_MODES,
     SUPPORTED_TOOL_PROTOCOLS,
 )
 
@@ -161,6 +162,40 @@ def _add_exec_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--backup-max-periodic", type=int, help="Max periodic backups kept per phase (0 = unlimited)")
     p.add_argument("--backup-disk-warning-mb", type=int, help="Warn when backup folder exceeds N MB")
     p.add_argument("--backup-max-total-mb", type=int, help="Optional hard cap on total backup size in MB")
+
+    # Optional Laya Supervisor flags (v1.5.0 Experiment C)
+    p.add_argument(
+        "--laya-mode",
+        choices=SUPPORTED_LAYA_MODES,
+        help="Optional Laya Supervisor mode: disabled (default), shadow (observe only), or active",
+    )
+    p.add_argument("--laya-url", help="Localhost Laya sidecar URL (default: http://127.0.0.1:47910)")
+    p.add_argument("--laya-timeout", type=float, help="Laya sidecar request timeout in seconds (default: 8.0)")
+    p.add_argument("--laya-token", help="Optional X-Laya-Token for local Laya sidecar auth")
+    p.add_argument("--laya-auto-start", action="store_true", help="Auto-start isolated Laya CPU sidecar subprocess")
+    p.add_argument("--laya-sidecar-python", help="Path to isolated Laya venv python executable")
+    p.add_argument("--laya-sidecar-script", help="Path to tools/laya_sidecar/server.py")
+    p.add_argument("--laya-calibration", help="Path to saved VegaAgent calibration artifact")
+    p.add_argument(
+        "--laya-apply-reasoning",
+        action="store_true",
+        help="Opt-in (ACTIVE mode only): map reliable Laya complexity to Qwen4 reasoning_effort",
+    )
+    p.add_argument(
+        "--laya-block-destructive",
+        action="store_true",
+        help="Opt-in (ACTIVE mode only): hard-block reliable Laya DESTRUCTIVE/PRIVILEGED BLOCK decisions",
+    )
+    p.add_argument(
+        "--laya-allow-certain-review",
+        action="store_true",
+        help="Opt-in (ACTIVE mode only): apply Laya reasoning_effort on calibrated certain review predictions",
+    )
+    p.add_argument(
+        "--laya-skip-clean-ps-post",
+        action="store_true",
+        help="Skip Laya post-execution call for clean exit_code=0 PowerShell outputs with empty stderr",
+    )
 
     p.add_argument("--non-interactive", action="store_true", help="Disable interactive CLI prompts")
 

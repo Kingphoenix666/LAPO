@@ -25,3 +25,7 @@ readed_user_request_*.json
 Thumbs.db
 *.log
 release/
+
+# Isolated Laya CPU sidecar virtual environment
+.venv_laya/
+*.pyc

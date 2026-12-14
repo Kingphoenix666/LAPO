@@ -226,6 +226,9 @@ def finalize_session_reports(orch: Any) -> Dict[str, Any]:
         caps_payload["vision_source"] = vis_src
         report_obj["runtime_capabilities"] = caps_payload
         report_obj["unverified_visual_tasks"] = unverified_visual
+        laya_sup = getattr(orch, "laya_supervisor", None)
+        if laya_sup is not None and laya_sup.is_enabled():
+            report_obj["laya_supervision"] = laya_sup.summary_dict()
     if unverified_visual:
         vis_lines = [
             "",
