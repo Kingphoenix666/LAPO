@@ -2,6 +2,31 @@
 All notable changes to **LAPO (Local AI Project Orchestrator)** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ---
+## [1.5.0] - 2026-12-14
+### Added
+- **Optional Local Laya Supervision Layer (`lapo/supervision/`, `tools/laya_sidecar/`):**
+  - Added loopback-only HTTP client (`client.py`), typed config/decision models (`models.py`), conservative policy engine (`policy.py`), and lifecycle-managed `LayaSupervisor` (`supervisor.py`) supporting `disabled`, `shadow`, and `active` modes.
+  - Added isolated CPU sidecar server (`tools/laya_sidecar/server.py`, stdlib `ThreadingHTTPServer` calling `laya.Agent(vegaml=True, device="cpu")`), bundled VegaAgent calibration artifacts (`cal_combined.json`), and pinned sidecar requirements (`tools/laya_sidecar/requirements.txt`).
+  - Added adaptive Qwen4 `reasoning_effort` mapping (opt-in via `apply_reasoning_control` and `allow_certain_review_effort`) and PowerShell pre/post supervisory signals with in-memory pre-check caching (`_ps_pre_cache`) and optional `skip_clean_ps_post` fast-skip. All intervention flags default to off (`mode="disabled"`, `block_destructive=false`).
+- **Desktop GUI & CLI Supervision Controls (`lapo/ui/settings_dialog.py`, `lapo/ui/main_window.py`, `lapo/cli_parser.py`, `lapo/cli_config.py`):**
+  - Added **Laya Supervision** tab in `SettingsDialog` with one-click local path auto-detection, safe `UserSettings.default_laya` persistence (never serializing `X-Laya-Token`), and live footer status badge (`Laya: ...`).
+  - Added `--laya-*` CLI flags, live active-phase log badges (`[LOG-P#/N]`) in `CliEventPrinter`, and live terminal window title updates.
+- **Validation Report, Release Notes & Regression Suites:**
+  - Added `docs/benchmarks/laya-validation.md` (Flower controlled `N=1` run + independent OpsDesk 9-phase run with explicit browser/CSV disclosures) and `docs/releases/v1.5.0.md`.
+  - Added 18 new unit & mock integration tests across `tests/test_v150_laya_supervision.py`, `tests/test_v150_laya_integration.py`, and `tests/test_v150_release_readiness.py` (`273 passed` total).
+### Fixed
+- **Strata SSE Leading Keep-Alive Parsing (`lapo/adapters/strata_adapter.py`):** Fixed live streaming and fallback SSE handling when servers emit leading `: keep-alive` comment lines prior to `data:` chunks.
+- **Dynamic Package Smoke CI Check (`.github/workflows/ci.yml`):** Replaced hardcoded `1.4.9` version assertion in `package-smoke` with dynamic verification against `pyproject.toml` and installed package metadata.
+### Changed
+- **Documentation & Roadmap Alignment (`README.md`, `README.fa.md`):** Documented Laya responsibility boundaries, code defaults vs tested active profile, wheel/sidecar packaging boundaries, and the post-v1.5.0 **MCP Server** roadmap.
+### Packaging Note
+- `local_ai_project_orchestrator-1.5.0-py3-none-any.whl` and `.tar.gz` include LAPO core, GUI/CLI, and `lapo/supervision` client modules, while excluding `tools/laya_sidecar/` (~16 MB calibration artifacts) to keep core installs lightweight. Sidecar users should use a source checkout or the companion `laya-sidecar-v1.5.0.zip` GitHub Release asset.
+### Verification & Evidence Classification
+- **Automated Offline Tests:** `273 passed` locally on Windows (Python 3.11.9) and across GitHub Actions matrix (Ubuntu & Windows, Python 3.10–3.12).
+- **Live Isolated CPU Sidecar Check:** 5/5 checks passed against `.venv_laya` (`laya 0.6.0`, `vegaml 0.20.8`, `torch 2.15.0+cpu`, `transformers 5.27.1`): `/health`, `shadow` non-mutation, `active` task gating, `active` PowerShell pre-check (`block_destructive=false`), and safe fallback preserving deterministic `HIGH` risk when unreachable.
+- **Initial Workload Experiments (Preliminary, `N=1`):** Flower controlled run (`-63.5%` wall-clock, `-92.7%` reasoning tokens, `-75.7%` completion tokens, 0 vs 2 watchdogs); independent OpsDesk run (2,310.6 s, 0 retries/errors/watchdogs, 95.74 s real CPU sidecar overhead [4.1%], 86/86 passing Node.js unit/static tests — browser E2E testing not passed; UI New Incident issue and CSV date-header case defect disclosed).
+---
+
 ## [1.4.9] - 2026-12-13
 ### Added
 - **Provider-Neutral Compatibility & Endpoint Diagnostics Core (`lapo/adapters/provider_compat.py`, `lapo/models.py`):**

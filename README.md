@@ -4,7 +4,7 @@
 
 <p align="center"><strong>Long-horizon, phase-gated autonomous coding orchestrator for local OpenAI-compatible LLMs</strong></p>
 
-<p align="center"><a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.5.0"><img src="https://img.shields.io/badge/Release-v1.5.0-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-255%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-0F766E?style=flat-square" alt="Interface" /></a></p>
+<p align="center"><a href="https://github.com/Kingphoenix666/LAPO/releases/tag/v1.5.0"><img src="https://img.shields.io/badge/Release-v1.5.0-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-273%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-0F766E?style=flat-square" alt="Interface" /></a></p>
 
 <p align="center"><strong>English</strong> &nbsp;|&nbsp; <a href="README.fa.md"><strong>فارسی (Persian)</strong></a> &nbsp;|&nbsp; <a href="CHANGELOG.md"><strong>Changelog</strong></a></p>
 
@@ -176,12 +176,12 @@ python -m lapo.benchmark_artifacts validate --run-dir examples/qwen4-strata-benc
 ### 1. Install from Source
 
 ```bash
-git clone https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator.git
+git clone https://github.com/Kingphoenix666/LAPO.git
 cd LAPO---Local-Ai-Project-Orchestrator
 pip install -e .
 ```
 
-Or install a prebuilt `.whl` directly from [GitHub Releases](https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.5.0).
+Or install a prebuilt `.whl` directly from [GitHub Releases](https://github.com/Kingphoenix666/LAPO/releases/tag/v1.5.0).
 
 ### 2. Launch LAPO
 
@@ -260,6 +260,7 @@ py -3.11 -m venv .venv_laya
 ```
 - **Tested environment:** Python `3.11.9`, `laya 0.6.0`, `vegaml 0.20.8`, `torch 2.15.0+cpu`, `transformers 5.27.1`, default Vega repository `nandakishorm/vega-U`. Other compatible versions may work, though only this combination was tested for v1.5.0.
 - **Calibration artifact:** Bundled at `tools/laya_sidecar/artifacts/cal_combined.json` (a directory bundle containing `calibration.json`, `heads.npz`, and `manifest.json`).
+- **Packaging note (Wheel vs Sidecar):** The PyPI-style wheel (`local_ai_project_orchestrator-1.5.0-py3-none-any.whl`) and sdist (`.tar.gz`) include the LAPO core, GUI/CLI, and `lapo/supervision` client, while intentionally excluding the ~16 MB `tools/laya_sidecar/` runtime and calibration weights to keep core installs lightweight. To run the optional local Laya sidecar, use a source checkout or extract the companion `laya-sidecar-v1.5.0.zip` asset from the GitHub Release.
 ### 3. Configuration, Defaults & Security Boundaries
 | Setting (`LayaConfig`) | Code Default | Tested Active Profile | Notes |
 | :--- | :--- | :--- | :--- |
@@ -323,8 +324,12 @@ Actual effectiveness depends on the primary model, Strata API support, calibrati
 
 <!-- LAPO_ROADMAP_START -->
 ## Roadmap (Upcoming Releases)
-The following capabilities are planned for upcoming post-v1.5.0 releases (not yet included in v1.5.0):
-- **MCP Server Integration (Upcoming Feature):** First-class **Model Context Protocol (MCP) Server** support to expose LAPO's orchestration, phase/lock state, verification hooks, and workspace tools through a standardized MCP interface for external editors, IDE agents, and tool ecosystems.
+The following capabilities are planned for upcoming post-v1.5.0 releases (**not** included in v1.5.0):
+- **MCP Server Integration (Upcoming Feature):** First-class **Model Context Protocol (MCP) Server** support to expose LAPO's phase state, file locks, reports, and verification tools to external IDE agents. Target four-layer architecture:
+  - **Qwen4** — Executor (primary coding & reasoning LLM)
+  - **Laya** — Supervisor (structured complexity & safety decision engine)
+  - **LAPO** — Orchestrator & Policy Authority (phase control, locking, verification, recovery)
+  - **MCP Server** — Standardized external gateway for IDE agents and tool ecosystems
 - **Expanded Laya Calibration & Benchmarks:** Broader calibration datasets for `task_supervision` and `powershell_pre` (moving more predictions onto fitted `auto` confidence bands) plus multi-trial (`N>1`) benchmark repeatability.
 - **Automated Browser E2E Validation:** Playwright-based end-to-end verification suites for generated web applications (including OpsDesk UI and CSV round-trip checks).
 <!-- LAPO_ROADMAP_END -->

@@ -4,7 +4,7 @@
 
 <p align="center"><strong>ارکستراتور خودکار و فازبندی‌شده برای اجرای پروژه‌های واقعی روی مدل‌های محلی سازگار با OpenAI API</strong></p>
 
-<p align="center"><a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.9"><img src="https://img.shields.io/badge/Release-v1.4.9-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-255%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#شروع-سریع"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-0F766E?style=flat-square" alt="Interface" /></a></p>
+<p align="center"><a href="https://github.com/Kingphoenix666/LAPO/releases/tag/v1.5.0"><img src="https://img.shields.io/badge/Release-v1.5.0-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-273%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#شروع-سریع"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI-0F766E?style=flat-square" alt="Interface" /></a></p>
 
 <p align="center"><a href="README.md"><strong>English</strong></a> &nbsp;|&nbsp; <strong>فارسی</strong> &nbsp;|&nbsp; <a href="CHANGELOG.md"><strong>تاریخچه تغییرات (Changelog)</strong></a></p>
 
@@ -33,6 +33,15 @@
 | **پروفایل‌های HotRod برای Strata** | پروفایل‌های آماده اجرا (`gyro_m_256k_native`، `gyro_m_512k`، `coder_iq1_m_128k`، `coder_iq1_m_64k` و `coder_iq1_m_64k_mtp_int8`) با تله‌متری زنده موتور. |
 
 ---
+
+<!-- LAPO_FA_V150_WN_START -->
+## تغییرات نسخه v1.5.0
+- **یکپارچه‌سازی اختیاری لایه نظارت Laya (`disabled` / `shadow` / `active`):** افزودن یک سایدکار محلی و ایزوله روی CPU (`tools/laya_sidecar/server.py`) در محیط مجازی جداگانه (`.venv_laya`) از طریق HTTP محلی، در کنار Qwen4 و بدون نیاز به تغییر در هستهٔ Strata (تأییدشده روی Strata `0.1.79` / `0.2.31`).
+- **تنظیم پویا و اختیاری `reasoning_effort` در Qwen4:** نگاشت سطح پیچیدگی کالیبره‌شده (`SIMPLE` / `NORMAL` / `COMPLEX` / `CRITICAL`) به سطوح موجود `reasoning_effort`، با حفظ نقش LAPO به‌عنوان مرجع ارکستریشن و سیاست ایمنی.
+- **نظارت پیش و پس از اجرای PowerShell با Fallback ایمن:** افزودن سیگنال نظارتی روی دستورات ترمینال همراه با کش دستورات تکراری و گزینهٔ رد سریع بررسی پس از اجرا برای خروجی‌های تمیز (`exit_code=0`). سیاست قطعی LAPO همچنان مرجع نهایی است و در صورت قطعی سایدکار، سیستم به‌طور ایمن به رفتار پایه بازمی‌گردد.
+- **تنظیمات کامل GUI و CLI:** افزودن تب جدید **Laya Supervision** در پنجرهٔ تنظیمات، نشانگر وضعیت `Laya:` در نوار پایین، فلگ‌های کامل `--laya-*`، برچسب فاز زنده (`[LOG-P#/N]`) در لاگ ترمینال و عنوان زندهٔ پنجره.
+- **رفع باگ استریم SSE در Strata:** اصلاح پارس استریم زنده هنگام ارسال خطوط ضربان `: keep-alive` در ابتدای پاسخ.
+<!-- LAPO_FA_V150_WN_END -->
 
 ## تغییرات نسخه v1.4.9
 - **سازگاری کامل با APIهای OpenAI-Compatible و ایزوله‌سازی Strata:** حذف کامل نشت CLI محلی و پروب‌های اختصاصی Strata (`/props`، `/slots`، `/status`، `/tokenize`، `/metrics`، `/unload`) هنگام اتصال به سرورهای کلود یا سرورهای محلی غیر-Strata (مانند LM Studio، Bionic، Ollama و vLLM).
@@ -172,14 +181,14 @@ python3 -m lapo.benchmark_artifacts validate --run-dir examples/qwen4-strata-ben
 </div>
 
 ```bash
-git clone https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator.git
+git clone https://github.com/Kingphoenix666/LAPO.git
 cd LAPO---Local-Ai-Project-Orchestrator
 pip install -e .
 ```
 
 <div dir="rtl">
 
-یا فایل `.whl` آماده را مستقیماً از بخش [GitHub Releases](https://github.com/Kingphoenix666/LAPO---Local-Ai-Project-Orchestrator/releases/tag/v1.4.9) دریافت و نصب کنید.
+یا فایل `.whl` آماده را مستقیماً از بخش [GitHub Releases](https://github.com/Kingphoenix666/LAPO/releases/tag/v1.5.0) دریافت و نصب کنید.
 
 ### ۲. اجرای LAPO
 
@@ -244,5 +253,45 @@ pytest -q
 ## سازگاری با سرورهای مدل محلی
 
 LAPO با هر سرور سازگار با **`/v1/chat/completions`** کار می‌کند؛ از جمله **Strata Engine**، **llama.cpp server**، **Ollama** و **LM Studio**.
+
+---
+
+<!-- LAPO_FA_V150_LAYA_START -->
+## لایه نظارت Laya (نسخه v1.5.0)
+نسخهٔ `v1.5.0` یک سایدکار اختیاری و محلی (**Laya / Vega-U**) اضافه می‌کند که روی CPU و کنار مدل اصلی Qwen4 تصمیم‌های ساختاریافتهٔ پیچیدگی تسک و ارزیابی دستورات PowerShell را ارائه می‌دهد، بدون اینکه تغییری در هستهٔ Strata لازم باشد.
+### مرز مسئولیت‌ها
+- **Qwen4 (مدل اصلی):** مسئول استدلال، کدنویسی، دیباگ و اعمال تغییرات پروژه روی GPU باقی می‌ماند.
+- **Laya (موتور تصمیم‌گیر نظارتی):** در محیط مجازی ایزوله (`.venv_laya`) روی CPU اجرا می‌شود و جایگزین Qwen4 یا تولیدکننده/تأییدکنندهٔ کد نیست.
+- **LAPO (ارکستراتور و مرجع سیاست ایمنی):** کنترل فازها، قفل‌گذاری فایل‌ها، گیت‌های تأیید، بکاپ/بازگشت و اجرای سیاست‌های ایمنی قطعی همچنان بر عهدهٔ LAPO است.
+### حالت‌های نظارت و نصب ایزوله
+- **`disabled` (پیش‌فرض):** کاملاً خاموش؛ هیچ سایدکاری اجرا نمی‌شود.
+- **`shadow`:** فقط مشاهده و ثبت لاگ در `.orchestrator/logs/laya_supervision.jsonl`؛ بدون تغییر در `reasoning_effort` و بدون مسدودسازی.
+- **`active`:** اعمال سیاست‌های انتخابی (تنظیم پویای `reasoning_effort` و/یا نظارت PowerShell). مسدودسازی سخت دستورات مخرب (`block_destructive`) به‌طور پیش‌فرض **خاموش (`false`)** است.
+<div dir="ltr">
+```powershell
+# 1. ساخت محیط مجازی ایزوله Python 3.11 برای سایدکار Laya
+py -3.11 -m venv .venv_laya
+# 2. نصب وابستگی‌های CPU (محیط تست‌شده: Python 3.11.9, laya 0.6.0, vegaml 0.20.8, torch 2.15.0+cpu, transformers 5.27.1)
+.\.venv_laya\Scripts\pip.exe install -r tools\laya_sidecar\requirements.txt
+# 3. اجرا از GUI (Settings -> Laya Supervision -> Auto-Detect -> Apply & Save)
+py -3.11 -m lapo.cli gui
+```
+</div>
+> **نکتهٔ بسته‌بندی (Wheel در برابر Sidecar):** فایل‌های `.whl` (`303.5 KB`) و `.tar.gz` شامل هستهٔ LAPO، رابط کاربری و کلاینت `lapo/supervision` هستند، اما برای سبک ماندن بستهٔ اصلی، پوشهٔ `tools/laya_sidecar/` (~۱۶ مگابایت وزن‌های کالیبراسیون) داخل Wheel قرار نگرفته است. برای اجرای سایدکار محلی Laya، از سورس مخزن یا فایل همراه `laya-sidecar-v1.5.0.zip` در صفحهٔ Release استفاده کنید.
+### خلاصهٔ آزمایش‌های اولیه (مقدماتی)
+جزئیات کامل، جداول فازبه‌فاز و محدودیت‌ها در **[docs/benchmarks/laya-validation.md](docs/benchmarks/laya-validation.md)** ثبت شده است:
+- **آزمایش Flower (مقایسهٔ کنترل‌شدهٔ ۹ فازی، `N=1`):** در یک اجرای داخلی روی `qwen4-35b-a3b-gsq-rco-iq3_xxs` (Strata `0.1.79`)، حالت Active زمان کل را **۶۳.۵٪** (`8,376s -> 3,061s`)، توکن‌های استدلال را **۹۲.۷٪** (`421,611 -> 30,801`) و توکن‌های خروجی را **۷۵.۷٪** (`559,135 -> 136,096`) با **۰** هشدار واچ‌داگ کاهش داد. این نتایج مختص همین بار کاری (`N=1`) هستند و تضمین عمومی محسوب نمی‌شوند.
+- **آزمایش OpsDesk (پروژهٔ مستقل ۹ فازی در حالت Active):** هر ۹ فاز در `2,310.6s` با `0` خطا/Retry/Watchdog، سربار واقعی سایدکار فقط **`95.74s` (`4.1%` زمان کل)** و **۸۶/۸۶ تست واحد و قرارداد ایستای Node.js** پاس شدند. **محدودیت مهم:** تست تعاملی مرورگر پاس **نشده است** (عملکرد دکمهٔ `New Incident` در تست دستی کار نکرد، خروجی CSV مرورگر تأیید نشده و یک باگ شناخته‌شدهٔ عدم تطابق حروف در تاریخ CSV وجود دارد).
+---
+## نقشه راه (نسخه‌های آینده)
+قابلیت‌های زیر برای نسخه‌های پس از `v1.5.0` در دست برنامه‌ریزی هستند (**هنوز در `v1.5.0` پیاده‌سازی نشده‌اند**):
+- **پشتیبانی از MCP Server (قابلیت آینده):** ارائهٔ وضعیت فازها، قفل فایل‌ها، گزارش‌ها و ابزارهای اعتبارسنجی LAPO از طریق پروتکل استاندارد **Model Context Protocol (MCP)** به Agentهای خارجی و IDEها در یک معماری چهارلایه:
+  - **Qwen4** به‌عنوان Executor (مدل اصلی اجرا و کدنویسی)
+  - **Laya** به‌عنوان Supervisor (موتور تصمیم‌گیر نظارتی)
+  - **LAPO** به‌عنوان Orchestrator و Policy Authority (کنترل فاز، قفل‌گذاری و سیاست ایمنی)
+  - **MCP Server** به‌عنوان درگاه استاندارد تعامل Agentهای خارجی با LAPO
+- **گسترش کالیبراسیون Laya و تکرارپذیری بنچمارک‌ها (`N>1`)**
+- **تست‌های خودکار E2E مرورگر (Playwright)** برای وب‌اپلیکیشن‌های تولیدشده
+<!-- LAPO_FA_V150_LAYA_END -->
 
 </div>
