@@ -314,8 +314,41 @@ py -3.11 -m lapo.cli run `
   --laya-calibration .\tools\laya_sidecar\artifacts\cal_combined.json
 ```
 > CLI flags available: `--laya-mode`, `--laya-url`, `--laya-timeout`, `--laya-token`, `--laya-auto-start`, `--laya-sidecar-python`, `--laya-sidecar-script`, `--laya-calibration`, `--laya-apply-reasoning`, `--laya-allow-certain-review`, `--laya-block-destructive`, and `--laya-skip-clean-ps-post`.
-### 5. Initial Laya Experiments (Preliminary)
-Actual effectiveness depends on the primary model, Strata API support, calibration data, workload structure, and configuration. Full measurements, per-phase tables, and known limitations are documented in **[docs/benchmarks/laya-validation.md](docs/benchmarks/laya-validation.md)**.
+### 5. Validation & Benchmark Results
+Actual effectiveness depends on the primary model, inference server, calibration data, workload structure, and configuration. Full methodology, per-task evaluator results, exclusions, and limitations are documented in **[the Laya validation and benchmark report](docs/benchmarks/laya-validation.md)**.
+
+#### SWE-bench Live — Paired A/B Evaluation (`N=5`, all `GOLD=PASS`)
+
+> **Headline:** Official resolution was **4/5 (80%) with Laya ON** versus **2/5 (40%) with Laya OFF** — a descriptive gain of **2 tasks / 40 percentage points** on this five-task sample.
+
+```mermaid
+xychart-beta
+    title "Official resolved rate — 5 verified tasks"
+    x-axis ["Laya OFF", "Laya ON"]
+    y-axis "Resolved (%)" 0 --> 100
+    bar [40, 80]
+```
+
+| Aggregate metric | Laya OFF | Laya ON | Change |
+| :--- | ---: | ---: | ---: |
+| **Official resolved rate** | `2/5 (40.0%)` | `4/5 (80.0%)` | **+40 pp** |
+| **Total wall-clock** | `101.8 min` | `81.7 min` | **−19.7%** |
+| **Reasoning tokens** | `323,293` | `137,250` | **−57.5%** |
+| **Cumulative prompt tokens** | `12.10M` | `13.41M` | **+10.8%** |
+| **Model requests** | `273` | `299` | **+9.5%** |
+
+**Task outcomes:** `openai-agents-js` PASS/PASS · `less.js` FAIL/PASS · `preact` FAIL/PASS · `base-ui` FAIL/FAIL · `adm-zip` PASS/PASS.
+
+**Interpretation & caveats:**
+- The paired outcomes were **2 wins for Laya ON, 0 wins for Laya OFF, and 3 ties**. This is promising directional evidence, but five task pairs are not enough to establish a statistically conclusive or universal improvement.
+- Run B's total includes **598.96 s (~10 min) of measured Laya CPU sidecar time**. The aggregate wall-clock gain is therefore net of that overhead.
+- Prompt tokens and model requests increased even as reasoning tokens fell; the reduction applies to reasoning tokens, not every token or request metric.
+- Task 08 (`mui__base-ui-2591`) was **59.0% slower** with Laya ON because a LAPO v1.5.0 strict `json_validate` gate rejected legitimate JSONC files and caused repeated Phase 1 gate attempts. This exposed a separate orchestrator issue; it is documented with a proposed fix in the full report.
+- Task 09 shows the short-task trade-off: measured sidecar latency outweighed reasoning-time savings on a task lasting about four minutes.
+
+These results compare the tested **Laya-enabled LAPO policy profile** against fixed `xhigh`; they do not isolate effort mapping from the accompanying PowerShell supervision, and they apply only to the tested LAPO/Qwen4/Strata configuration.
+
+#### Earlier workload-specific experiments (preliminary)
 - **Flower (9-phase Three.js workload, `N=1` controlled comparison):** In one internal controlled run on `qwen4-35b-a3b-gsq-rco-iq3_xxs` (Strata `0.1.79`), Laya Active reduced wall-clock time by **63.5%** (8,376 s -> 3,061 s), reasoning tokens by **92.7%** (421,611 -> 30,801), and completion tokens by **75.7%** (559,135 -> 136,096), with **0** thought-watchdog triggers vs **2** in baseline. These are workload-specific preliminary results from one run, not universal guarantees.
 - **OpsDesk (independent 9-phase non-Flower web app, Active run only):** Completed all 9 phases in 2,310.6 s with 0 retries/errors/watchdogs, 95.7 s total real CPU sidecar overhead (4.1% of wall-clock across 58 uncached sidecar calls, 0 timeouts), and **86/86 passing Node.js unit and static-contract tests** (`node --test tests/opsdesk.test.mjs`). **Important limitation:** Browser interaction testing was **not** passed — manual testing found that the New Incident UI action did not work (also observed in an independent reference build; root cause not yet isolated), browser CSV export remains unverified, and a known CSV date-header case-mismatch defect exists in the generated app. Browser E2E validation (e.g., Playwright) remains future work.
 <!-- LAPO_V150_LAYA_END -->
