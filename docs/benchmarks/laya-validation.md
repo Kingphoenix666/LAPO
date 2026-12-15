@@ -1,5 +1,5 @@
-# LAPO v1.5.0 — Laya Supervisor Initial Validation Report
-> **Scope & Positioning:** This document records two preliminary internal experiments evaluating LAPO's optional local **Laya Supervisor** (`nandakishorm/vega-U` on CPU) alongside Qwen4 (`qwen4-35b-a3b-gsq-rco-iq3_xxs`) served by Strata (`engine 0.1.79`, `app 0.2.31`, `control 0.1.80`, 512K context) without modifying Strata internals. These are **initial single-run (`N=1`) workload observations**, not universal performance guarantees or production-readiness proofs.
+# LAPO v1.5.0 — Laya Supervisor Validation & Benchmark Report
+> **Scope & Positioning:** This report preserves the initial Flower and OpsDesk workload experiments and adds a separate paired evaluation using the official `SWE-bench-Live/MultiLang` Docker harness. The experiments use different workloads and runtime settings; read each section's configuration independently. All results are workload-specific and should not be treated as universal performance guarantees or production-readiness proofs.
 ---
 ## 1. Tested Runtime & Supervision Profile
 | Component / Setting | Tested Value |
@@ -86,6 +86,133 @@ Experiment-design difficulty expectations were **not** injected into the model's
   4. **CSV export Blob URL lifecycle:** `exportCsv()` revokes the object URL immediately in `finally`, which can race with browser downloads.
   5. **Classification alignment:** Laya escalated Phase 7 (`src/app.mjs`) to `CRITICAL` (`xhigh`) and Phase 8 (`tests/opsdesk.test.mjs`) to `COMPLEX` (`high`), while classifying Phases 5 and 6 (`domain.mjs`, `csv.mjs`) as `NORMAL` (`medium`). Broader calibration data is needed to improve alignment with developer complexity expectations.
 ---
-## 4. Summary of What These Experiments Show
-- **Supported conclusions:** LAPO can coordinate an independent CPU-hosted Laya decision engine alongside Qwen4 without modifying Strata internals; in-memory command caching plus clean-exit post-check skipping reduced real Laya sidecar overhead to ~4.1% of wall-clock in OpsDesk; and the Flower `N=1` run showed substantial reductions in wall-clock time (-63.5%), reasoning tokens (-92.7%), and completion tokens (-75.7%) with zero watchdog triggers.
-- **Not yet established:** Universal cross-project savings percentages, multi-trial statistical repeatability, browser E2E acceptance on OpsDesk, or security guarantees beyond LAPO's deterministic terminal policy.
+---
+## 4. SWE-bench Live — Verified Paired A/B Evaluation
+
+This experiment evaluates the **LAPO v1.5.0 + Qwen4 + Strata** workflow with Laya supervision disabled versus enabled, using the official Docker-based [`microsoft/SWE-bench-Live`](https://github.com/microsoft/SWE-bench-Live) evaluator and five tasks whose reference (GOLD) patches passed verification.
+
+> **Primary result:** Laya ON resolved **4/5 tasks (80.0%)**, versus **2/5 (40.0%)** with Laya OFF — a descriptive increase of **2 tasks / 40 percentage points**. Across the same five paired tasks, total wall-clock time fell by **19.7%** and reasoning tokens fell by **57.5%**. This is a promising controlled result, not a statistically conclusive or universal performance claim.
+
+### 4.1 Experimental Design
+
+Each task was run once in each condition from an isolated workspace. The tested LAPO version, model, inference settings, phase prompts, task specification, and turn budget were held constant; the Laya mode and the policies it activates were the experimental variable.
+
+| Component / Setting | Tested Configuration |
+| :--- | :--- |
+| **Benchmark suite** | `SWE-bench-Live/MultiLang`, official Docker harness |
+| **Included sample** | 5 tasks with `GOLD=PASS` (10 model runs: 5 paired A/B comparisons) |
+| **Orchestrator** | LAPO `1.5.0`, unmodified |
+| **Primary model** | `qwen4-35b-a3b-gsq-rco-iq3_xxs` |
+| **Inference engine** | Strata Engine `0.1.79` |
+| **Context / compaction** | `128K` context; compaction threshold `0.75` |
+| **Generation settings** | `max_gen_tokens=16384`, `temperature=1.0`, `seed=42`, `max_turns=80` |
+| **Hardware** | Intel Core i5-13600K, NVIDIA RTX 4070 12 GB, 32 GB RAM; workspaces on NVMe (`H:`) |
+| **Laya sidecar** | `nandakishorm/vega-U`, CPU, 4 threads, `cal_combined.json` |
+| **Run A — Laya OFF** | `laya.mode="disabled"`; fixed `reasoning_effort="xhigh"` |
+| **Run B — Laya ON** | `laya.mode="active"`; adaptive effort map: `SIMPLE/NORMAL → medium`, `COMPLEX → high`, `CRITICAL → xhigh`; PowerShell pre/post supervision enabled |
+| **Execution order** | Counterbalanced: 3 tasks `A → B`, 2 tasks `B → A`; 10-second cooldown between paired runs |
+
+Every included task's reference patch was checked first and returned `GOLD=PASS`. Frozen raw agent patches were passed to the evaluator without manual post-processing. Laya's measured CPU sidecar time is included in Run B's wall-clock total.
+
+### 4.2 Aggregate Official Results
+
+| Metric (5 paired tasks) | Run A — Laya OFF | Run B — Laya ON | Change (B vs. A) |
+| :--- | ---: | ---: | ---: |
+| **Official resolved tasks** | **2 / 5 (40.0%)** | **4 / 5 (80.0%)** | **+2 tasks / +40 pp** |
+| **Total wall-clock time** | 6,108.2 s (101.8 min) | 4,903.3 s (81.7 min) | **−19.7%** |
+| **Reasoning (thinking) tokens** | 323,293 | 137,250 | **−57.5%** |
+| **Cumulative prompt tokens** | 12,103,831 | 13,413,562 | **+10.8%** |
+| **Model requests** | 273 | 299 | **+9.5%** |
+| **Laya sidecar CPU time** | 0.00 s | 598.96 s (~10.0 min) | Included in Run B wall-clock |
+
+The medians across the five task pairs were `−16.1%` for wall-clock time and `−54.9%` for reasoning tokens. Aggregate totals and medians are both reported because task runtimes vary substantially.
+
+#### Official resolved rate
+
+```mermaid
+xychart-beta
+    title "SWE-bench Live resolved rate (5 tasks)"
+    x-axis ["Laya OFF", "Laya ON"]
+    y-axis "Resolved tasks (%)" 0 --> 100
+    bar [40, 80]
+```
+
+#### Reasoning-token usage
+
+```mermaid
+xychart-beta
+    title "Aggregate reasoning tokens"
+    x-axis ["Laya OFF", "Laya ON"]
+    y-axis "Tokens (thousands)" 0 --> 350
+    bar [323.3, 137.3]
+```
+
+#### Total wall-clock time
+
+```mermaid
+xychart-beta
+    title "Aggregate wall-clock time"
+    x-axis ["Laya OFF", "Laya ON"]
+    y-axis "Minutes" 0 --> 110
+    bar [101.8, 81.7]
+```
+
+### 4.3 Per-Task Official Results
+
+| Task | Language | Run A — OFF | Run B — ON | Wall-clock change | Reasoning-token change |
+| :--- | :---: | :---: | :---: | ---: | ---: |
+| `openai__openai-agents-js-375` | TS | **PASS** | **PASS** | −16.1% | −82.5% |
+| `less__less.js-4363` | JS | **FAIL** (1 regression) | **PASS** | −47.4% | −62.3% |
+| `preactjs__preact-4880` | JS | **FAIL** (0/1 F2P) | **PASS** (1/1 F2P; 1204/1204 P2P) | −23.5% | −46.6% |
+| `mui__base-ui-2591` | TS | **FAIL** (4/5 F2P) | **FAIL** (4/5 F2P) | +59.0% | −55.0% |
+| `cthackers__adm-zip-559` | JS | **PASS** (1/1 F2P; 86/86 P2P) | **PASS** (1/1 F2P; 86/86 P2P) | +11.4% | −44.8% |
+
+**Paired outcome breakdown:** 2 tasks were resolved only by Laya ON, 0 only by Laya OFF, and 3 had the same resolved/failed status in both conditions. This is a consistent directional signal in this small sample, but it does not establish statistical significance. With only two discordant pairs, an exact two-sided McNemar test gives `p = 0.50`.
+
+### 4.4 Important Diagnostic Finding — Task 08 (`mui__base-ui-2591`)
+
+Task 08 is the main wall-clock outlier: Run B took **59.0% longer** (`1,363.3 s` vs. `857.3 s`), made `66` model requests versus `47`, and consumed `3.51M` prompt tokens versus `1.90M`. Both conditions nevertheless obtained the same evaluator outcome (`4/5` FAIL_TO_PASS; `3201/3201` PASS_TO_PASS).
+
+The run analysis identified a **LAPO v1.5.0 `json_validate` gate bug**, not a Laya tool-routing restriction:
+
+1. With `unattended_auto_verify=true`, the strict `auto:json_validate` gate checked repository `.json` files before accepting `complete_phase` at the end of Phase 1.
+2. The Base UI repository contains seven legitimate JSONC files with `//` comments, including VS Code settings and TypeScript configuration files. A strict JSON parser rejects these valid JSONC files.
+3. Run A removed comments from those files despite the Phase 1 read-only instruction, allowing it to advance sooner. Run B identified the actual task target and respected the read-only instruction, but encountered nine consecutive gate rejections and a context compaction before advancing.
+4. Even with this extra gate-loop cost, Run B used **55.0% fewer reasoning tokens** on this task, while achieving the same official evaluator score.
+
+**Recommended LAPO follow-up:** make the validation gate JSONC-aware (including the repository's comment/trailing-comma conventions), or scope the gate to the relevant files changed by the current phase. Preserve the Phase 1 read-only contract; the agent should not need to modify unrelated repository configuration files to satisfy a validator.
+
+### 4.5 Short-Task Overhead — Task 09 (`cthackers__adm-zip-559`)
+
+On this short task, Run B took `269.9 s` versus `242.3 s` for Run A (**+11.4%**) even though reasoning tokens fell by **44.8%**. The measured Laya sidecar latency for this task was `49.4 s`, enough to outweigh the reasoning-time savings on a task lasting only about four minutes. This shows that adaptive supervision has a workload-dependent CPU-overhead trade-off; it does not make every individual task faster.
+
+### 4.6 Excluded and Supplemental Tasks
+
+The primary aggregate includes only tasks whose reference patch was verified as `GOLD=PASS`. The suite-construction log is retained here for transparency:
+
+- **Task 02 — `honojs__hono-4329` (supplemental):** both agent runs failed (`2/4` F2P); the evaluator also returned `resolved: false` for the reference patch because 29 JSX tests were missing from the harness report. Excluded from the primary aggregate.
+- **Task 03 — `jsonata-js__jsonata-817`:** pre-run excluded; `GOLD=FAIL` due to an offline HTTP test inside the Docker container.
+- **Task 04 — `recharts__recharts-6124`:** pre-run excluded; `GOLD=FAIL` due to a harness test-parser mismatch.
+- **Task 07 — `rollup__rollup-6071`:** pre-run excluded because the Windows host toolchain was incompatible (native Rust/N-API build and `npm EALLOWGIT`).
+
+These exclusions are not counted as agent successes or failures in the 5-task result.
+
+### 4.7 Interpretation, Attribution & Limitations
+
+**What this experiment supports:**
+- On these five verified tasks and this exact local stack, enabling the Laya supervision profile coincided with a higher official resolve rate (`4/5` vs. `2/5`).
+- The Laya-enabled condition used substantially fewer reasoning tokens overall and completed the five-task batch in less wall-clock time, even after including measured sidecar CPU time.
+- The per-task results show that the effect is not uniform: some tasks were faster, Task 08 was slower due to an identified validator issue, and Task 09 shows the cost of sidecar latency on short workloads.
+
+**What it does not establish:**
+- Five paired tasks are too small a sample to claim a statistically significant or general improvement across software repositories.
+- This is a comparison of the **Laya-enabled LAPO policy profile** against the fixed-`xhigh` baseline. It does not isolate adaptive reasoning-effort mapping from the accompanying PowerShell pre/post supervisory checks.
+- Lower reasoning tokens do not mean lower total prompt usage: cumulative prompt tokens and model requests increased in Run B.
+- The result is specific to LAPO `1.5.0`, this Qwen4 quantization, Strata `0.1.79`, the tested Laya calibration, and the reported runtime configuration.
+
+**Recommended next validation:** repeat the paired protocol on additional preselected `GOLD=PASS` tasks, retain both raw patches and complete trajectories, and report every attempted task and exclusion. Keep A/B settings and budgets identical; do not tune the task set after seeing which condition wins.
+
+---
+## 5. Summary of What These Experiments Show
+- **Supported conclusions:** LAPO can coordinate an independent CPU-hosted Laya decision engine alongside Qwen4 without modifying Strata internals; in-memory command caching plus clean-exit post-check skipping reduced real Laya sidecar overhead to ~4.1% of wall-clock in OpsDesk; the Flower `N=1` run showed substantial workload-specific reductions; and the separate five-task SWE-bench Live comparison recorded `4/5` resolved with Laya ON versus `2/5` with Laya OFF, alongside lower aggregate reasoning tokens and wall-clock time.
+- **Not yet established:** Universal cross-project savings, statistically conclusive resolve-rate improvement, multi-trial repeatability, browser E2E acceptance on OpsDesk, or security guarantees beyond LAPO's deterministic terminal policy.
