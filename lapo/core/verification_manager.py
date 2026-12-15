@@ -50,15 +50,144 @@ __all__ = [
     "BUILTIN_SAFE_TEST_PREFIXES",
     "FORBIDDEN_CONTROL_CHARS",
     "IGNORED_WALK_DIRS",
+    "STRICT_JSON_FILENAMES",
     "VerificationManager",
     "_resolve_native_node_cli",
     "_wrap_powershell_utf8",
+    "is_strict_json_only_path",
     "resolve_executable",
     "strip_ansi",
+    "strip_jsonc",
+    "validate_json_content",
 ]
 
 
 FORBIDDEN_CONTROL_CHARS = set("\n\r\x00")
+
+STRICT_JSON_FILENAMES = frozenset(
+    {
+        "package.json",
+        "package-lock.json",
+        "npm-shrinkwrap.json",
+        "composer.json",
+    }
+)
+
+
+def is_strict_json_only_path(rel_posix: str) -> bool:
+    """Return True for runtime manifest files where comments or trailing commas are invalid."""
+    return Path(rel_posix).name.lower() in STRICT_JSON_FILENAMES
+
+
+def strip_jsonc(text: str) -> str:
+    """Strip UTF-8 BOM, // and /* */ comments, and valid trailing commas outside string literals."""
+    if text.startswith("\ufeff"):
+        text = text[1:]
+
+    # Pass 1: strip line (//) and block (/* */) comments outside string literals, preserving newlines.
+    out: List[str] = []
+    i = 0
+    n = len(text)
+    in_string = False
+    while i < n:
+        ch = text[i]
+        if in_string:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_string = False
+            i += 1
+            continue
+
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+        elif ch == "/" and i + 1 < n and text[i + 1] == "/":
+            i += 2
+            while i < n and text[i] not in ("\n", "\r"):
+                i += 1
+        elif ch == "/" and i + 1 < n and text[i + 1] == "*":
+            i += 2
+            closed = False
+            while i < n:
+                if text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                    i += 2
+                    closed = True
+                    break
+                if text[i] in ("\n", "\r"):
+                    out.append(text[i])
+                i += 1
+            if not closed:
+                raise ValueError("Unterminated block comment in JSONC content")
+        else:
+            out.append(ch)
+            i += 1
+
+    no_comments = "".join(out)
+
+    # Pass 2: remove valid trailing commas before '}' or ']' outside string literals.
+    cleaned: List[str] = []
+    i = 0
+    m = len(no_comments)
+    in_string = False
+    prev_non_ws = ""
+    while i < m:
+        ch = no_comments[i]
+        if in_string:
+            cleaned.append(ch)
+            if ch == "\\" and i + 1 < m:
+                cleaned.append(no_comments[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_string = False
+                prev_non_ws = '"'
+            i += 1
+            continue
+
+        if ch == '"':
+            in_string = True
+            cleaned.append(ch)
+            i += 1
+        elif ch == ",":
+            j = i + 1
+            while j < m and no_comments[j] in (" ", "\t", "\r", "\n"):
+                j += 1
+            if (
+                j < m
+                and no_comments[j] in ("}", "]")
+                and prev_non_ws not in ("", "{", "[", ",")
+            ):
+                i += 1
+                continue
+            cleaned.append(ch)
+            prev_non_ws = ","
+            i += 1
+        else:
+            cleaned.append(ch)
+            if ch not in (" ", "\t", "\r", "\n"):
+                prev_non_ws = ch
+            i += 1
+
+    return "".join(cleaned)
+
+
+def validate_json_content(text: str, *, allow_jsonc: bool = True) -> str:
+    """Validate strict JSON or JSONC content. Returns 'JSON' or 'JSONC' on success."""
+    clean_text = text[1:] if text.startswith("\ufeff") else text
+    try:
+        json.loads(clean_text)
+        return "JSON"
+    except json.JSONDecodeError:
+        if not allow_jsonc:
+            raise
+    stripped = strip_jsonc(clean_text)
+    json.loads(stripped)
+    return "JSONC"
 
 BUILTIN_SAFE_TEST_PREFIXES: List[Tuple[str, ...]] = [
     ("python", "-m", "unittest"),
@@ -535,6 +664,66 @@ class VerificationManager:
                     return True
         return False
 
+    def _collect_git_dirty_files(self) -> Optional[List[Path]]:
+        """Return existing modified/untracked files inside workspace_root if inside a git repo, else None."""
+        ws_resolved = self.workspace_root.resolve()
+        if not any((p / ".git").exists() for p in (ws_resolved, *ws_resolved.parents)):
+            return None
+        git_exe = shutil.which("git")
+        if not git_exe:
+            return None
+        try:
+            top_proc = subprocess.run(
+                [git_exe, "-C", str(ws_resolved), "rev-parse", "--show-toplevel"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+            )
+            if top_proc.returncode != 0 or not top_proc.stdout.strip():
+                return None
+            repo_top = Path(top_proc.stdout.strip()).resolve()
+            st_proc = subprocess.run(
+                [git_exe, "-C", str(ws_resolved), "status", "--porcelain=v1", "-z", "-uall", "--", "."],
+                capture_output=True,
+                timeout=15,
+            )
+            if st_proc.returncode != 0:
+                return None
+        except Exception:
+            return None
+
+        tokens = st_proc.stdout.split(b"\x00")
+        dirty: List[Path] = []
+        seen: set[Path] = set()
+        idx = 0
+        while idx < len(tokens):
+            entry = tokens[idx]
+            idx += 1
+            if not entry or len(entry) < 4:
+                continue
+            status_xy = entry[:2].decode("ascii", errors="replace")
+            rel_repo = entry[3:].decode("utf-8", errors="replace")
+            if status_xy[0] in ("R", "C") or status_xy[1] in ("R", "C"):
+                idx += 1
+            candidate = (repo_top / rel_repo).resolve()
+            if not candidate.is_file():
+                continue
+            try:
+                rel_ws = candidate.relative_to(ws_resolved)
+            except ValueError:
+                continue
+            if any(part in IGNORED_WALK_DIRS or part == ".orchestrator" for part in rel_ws.parts):
+                continue
+            fname = candidate.name
+            if fname == "user_request.json" or fname.startswith("readed_user_request_"):
+                continue
+            if candidate not in seen:
+                seen.add(candidate)
+                dirty.append(candidate)
+        return sorted(dirty, key=lambda p: p.relative_to(ws_resolved).as_posix())
+
     def run_auto_verification(
         self,
         phase_id: int,
@@ -547,22 +736,42 @@ class VerificationManager:
         results: List[VerificationCommandResult] = []
         all_passed = True
 
+        ws_resolved = self.workspace_root.resolve()
         targets: List[Path] = []
+        skipped_unrelated_scan = False
         if modified_files:
+            seen_targets: set[Path] = set()
             for rel in modified_files:
-                p = (self.workspace_root / rel).resolve()
-                if p.is_file():
+                p = (ws_resolved / rel).resolve()
+                if not p.is_file():
+                    continue
+                try:
+                    p.relative_to(ws_resolved)
+                except ValueError:
+                    continue
+                if p not in seen_targets:
+                    seen_targets.add(p)
                     targets.append(p)
-        if not targets:
-            for root_dir, dirnames, filenames in os.walk(self.workspace_root):
-                dirnames[:] = [d for d in sorted(dirnames) if d not in IGNORED_WALK_DIRS]
-                for fname in sorted(filenames):
-                    if fname == "user_request.json" or fname.startswith("readed_user_request_"):
-                        continue
-                    targets.append(Path(root_dir) / fname)
+        elif modified_files is not None and is_final_phase is False:
+            git_dirty = self._collect_git_dirty_files()
+            if git_dirty is not None:
+                targets = git_dirty
+            skipped_unrelated_scan = len(targets) == 0
+        else:
+            git_dirty = self._collect_git_dirty_files() if modified_files is not None else None
+            if git_dirty is not None:
+                targets = git_dirty
+                skipped_unrelated_scan = len(targets) == 0
+            else:
+                for root_dir, dirnames, filenames in os.walk(ws_resolved):
+                    dirnames[:] = [d for d in sorted(dirnames) if d not in IGNORED_WALK_DIRS]
+                    for fname in sorted(filenames):
+                        if fname == "user_request.json" or fname.startswith("readed_user_request_"):
+                            continue
+                        targets.append(Path(root_dir) / fname)
 
         for py_file in (p for p in targets if p.suffix.lower() == ".py"):
-            rel = py_file.relative_to(self.workspace_root).as_posix()
+            rel = py_file.relative_to(ws_resolved).as_posix()
             t0 = time.time()
             try:
                 py_compile.compile(str(py_file), doraise=True)
@@ -589,17 +798,21 @@ class VerificationManager:
                     )
                 )
 
-        for jf in (p for p in targets if p.suffix.lower() == ".json"):
-            rel = jf.relative_to(self.workspace_root).as_posix()
+        for jf in (p for p in targets if p.suffix.lower() in (".json", ".jsonc")):
+            rel = jf.relative_to(ws_resolved).as_posix()
             t0 = time.time()
+            allow_jsonc = not is_strict_json_only_path(rel)
             try:
-                json.loads(jf.read_text(encoding="utf-8"))
+                fmt = validate_json_content(
+                    jf.read_text(encoding="utf-8"),
+                    allow_jsonc=allow_jsonc,
+                )
                 results.append(
                     VerificationCommandResult(
                         command=f"auto:json_validate {rel}",
                         exit_code=0,
                         passed=True,
-                        stdout=f"Valid JSON: {rel}",
+                        stdout=f"Valid {fmt}: {rel}",
                         stderr="",
                         duration_s=round(time.time() - t0, 3),
                     )
@@ -619,7 +832,12 @@ class VerificationManager:
 
         auto_cmds: List[Tuple[str, int]] = []
         if is_final_phase is False:
-            auto_cmds = self._select_targeted_test_commands(modified_files)
+            effective_modified = (
+                modified_files
+                if modified_files
+                else [p.relative_to(ws_resolved).as_posix() for p in targets]
+            )
+            auto_cmds = self._select_targeted_test_commands(effective_modified)
             self.events.emit(
                 EventType.LOG,
                 f"[AUTO-VERIFY Phase {phase_id}] Targeted intermediate verification "
@@ -654,12 +872,17 @@ class VerificationManager:
                 all_passed = False
 
         if not results:
+            sanity_msg = (
+                f"No files modified in Phase {phase_id}; skipped scanning unrelated repository files (read-only safe)."
+                if skipped_unrelated_scan
+                else f"Verified {len(targets)} workspace file(s) exist and are UTF-8 readable."
+            )
             results.append(
                 VerificationCommandResult(
                     command="auto:workspace_sanity",
                     exit_code=0,
                     passed=True,
-                    stdout=f"Verified {len(targets)} workspace file(s) exist and are UTF-8 readable.",
+                    stdout=sanity_msg,
                     stderr="",
                     duration_s=0.0,
                 )
