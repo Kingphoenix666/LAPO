@@ -6,6 +6,7 @@ verification, atomic SHA-256 file locking, phase advancement, and atomic Milesto
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Any, Dict, List, Optional
 
 from lapo.events import EventType
@@ -20,9 +21,28 @@ def execute_phase_completion_gate(orch: Any, args: Dict[str, Any]) -> Dict[str, 
     raw_deps = args.get("file_dependencies") or {}
     resolved_ids = [str(rid).strip() for rid in (args.get("resolved_request_ids") or []) if str(rid).strip()]
 
+    orch.events.emit(
+        EventType.PHASE_COMPLETION_PROPOSED,
+        f"Completion proposed for Phase {active.id} ({active.name})",
+        data={
+            "phase_id": active.id,
+            "phase_name": active.name,
+            "summary": summary[:300],
+            "files_to_lock_count": len(files_to_lock),
+            "resolved_request_ids": resolved_ids,
+        },
+        level="info",
+    )
+
     # 0. Block closure if an audit/verify phase had unauthorized terminal workspace mutations
     violations = list(getattr(orch, "_audit_violations", []) or [])
     if violations:
+        orch.events.emit(
+            EventType.PHASE_BLOCKED,
+            f"Phase {active.id} blocked: AUDIT_MODE_VIOLATION ({len(violations)} violation(s))",
+            data={"phase_id": active.id, "reason": "AUDIT_MODE_VIOLATION", "violation_count": len(violations)},
+            level="error",
+        )
         orch.events.emit(
             EventType.LOG,
             f"[GATE REJECTED Phase {active.id}] Unauthorized workspace mutation(s) detected in {active.phase_mode} mode.",
@@ -38,10 +58,79 @@ def execute_phase_completion_gate(orch: Any, args: Dict[str, Any]) -> Dict[str, 
             "violations": violations,
         }
 
-    # 1. Check live user requests targeting this phase BEFORE allowing closure
+    # 1. Apply the optional Phase 6 Review Gate before the existing Live Request gate.
+    # Required modes fail closed; off/advisory preserve the legacy completion path.
+    review_gate = getattr(orch, "review_gate", None)
+    if review_gate is not None:
+        try:
+            gate_result = review_gate.evaluate(active.id, reason="phase_completion")
+        except Exception as gate_exc:
+            gate_result = {
+                "accepted": False,
+                "mode": "error",
+                "reason": "REVIEW_GATE_INTERNAL_ERROR",
+                "message": f"Review Gate failed safely: {str(gate_exc)[:180]}",
+            }
+        if not gate_result.get("accepted", False):
+            orch.events.emit(
+                EventType.PHASE_BLOCKED,
+                f"Phase {active.id} blocked: {gate_result.get('reason') or 'REVIEW_GATE_REJECTED'}",
+                data={"phase_id": active.id, "reason": gate_result.get("reason"), "review_gate": gate_result},
+                level="warning",
+            )
+            return {
+                "accepted": False,
+                "reason": gate_result.get("reason") or "REVIEW_GATE_REJECTED",
+                "message": gate_result.get("message") or "Phase Review Gate requirements are not satisfied.",
+                "review_gate": gate_result,
+            }
+
+    # 2. Check live user requests (and arbiter-approved observer requests) targeting this phase BEFORE allowing closure
+    review_bridge = getattr(orch, "review_bridge", None)
+    if review_bridge is not None:
+        try:
+            journal_obj = getattr(orch, "activity_journal", None)
+            review_bridge.evaluate_and_enqueue(
+                phase_id=active.id,
+                run_id=getattr(journal_obj, "run_id", None) if journal_obj is not None else None,
+            )
+            # Deliver any `before_phase_completion` observer requests so they surface cleanly if unresolved
+            orch.live_request_manager.pop_undelivered_for_phase(
+                active.id, boundary="before_phase_completion"
+            )
+        except Exception:
+            pass
     accepted_ids, remaining_reqs = orch.live_request_manager.acknowledge_requests(active.id, resolved_ids)
+    if accepted_ids:
+        if review_bridge is not None:
+            try:
+                review_bridge.on_requests_resolved(accepted_ids)
+            except Exception:
+                pass
+        if review_gate is not None and hasattr(review_gate, "reset_timeout_escalation"):
+            try:
+                review_gate.reset_timeout_escalation(active.id)
+            except Exception:
+                pass
+        for rid in accepted_ids:
+            orch.events.emit(
+                EventType.LIVE_REQUEST_RESOLVED,
+                f"Live request '{rid}' resolved in Phase {active.id}",
+                data={"phase_id": active.id, "request_id": rid},
+                level="info",
+            )
     if remaining_reqs:
         unaddressed = [{"request_id": r.request_id, "prompt": r.prompt} for r in remaining_reqs]
+        orch.events.emit(
+            EventType.PHASE_BLOCKED,
+            f"Phase {active.id} blocked: UNRESOLVED_LIVE_USER_REQUESTS ({len(remaining_reqs)} remaining)",
+            data={
+                "phase_id": active.id,
+                "reason": "UNRESOLVED_LIVE_USER_REQUESTS",
+                "unresolved_request_ids": [r.request_id for r in remaining_reqs],
+            },
+            level="warning",
+        )
         orch.events.emit(
             EventType.LOG,
             f"[GATE REJECTED Phase {active.id}] {len(remaining_reqs)} unresolved live user request(s): "
@@ -113,6 +202,17 @@ def execute_phase_completion_gate(orch: Any, args: Dict[str, Any]) -> Dict[str, 
         else []
     )
     is_final_phase = len(remaining_after) == 0
+    orch.events.emit(
+        EventType.VERIFICATION_STARTED,
+        f"Starting verification suite for Phase {active.id} ({active.name})",
+        data={
+            "phase_id": active.id,
+            "phase_name": active.name,
+            "command_count": len(active.verification_commands or []),
+            "is_final_phase": is_final_phase,
+        },
+        level="info",
+    )
     suite = orch.verification_manager.run_phase_checks(
         active.id,
         active.verification_commands,
@@ -126,6 +226,12 @@ def execute_phase_completion_gate(orch: Any, args: Dict[str, Any]) -> Dict[str, 
             for r in suite.command_results
             if not r.passed
         ]
+        orch.events.emit(
+            EventType.PHASE_BLOCKED,
+            f"Phase {active.id} blocked: VERIFICATION_FAILED",
+            data={"phase_id": active.id, "reason": "VERIFICATION_FAILED", "failed_count": len(failed_details)},
+            level="error",
+        )
         orch.events.emit(
             EventType.LOG,
             f"[GATE REJECTED Phase {active.id}] Verification failed: {'; '.join(failed_details)}",
@@ -166,33 +272,172 @@ def execute_phase_completion_gate(orch: Any, args: Dict[str, Any]) -> Dict[str, 
 
     orch.phase_manager.record_verification(active.id, suite.to_dict())
 
-    # 4. Commit file locks atomically
-    explicit_lock_list = list(set(files_to_lock) | set(active.created_or_modified_files))
-    dep_map: Dict[str, List[str]] = {}
-    if isinstance(raw_deps, dict):
-        for k, v in raw_deps.items():
-            if isinstance(v, list):
-                dep_map[str(k)] = [str(x) for x in v]
+    # 3a. Post-Verification Lead Reviewer Approval Gate (`pass_plus_lead_reviewer`):
+    # Only runs AFTER phase checks pass. Keeps local LLM warm via lightweight keep-alive pings
+    # while Lead Reviewer & Reviewers inspect phase files (with anti-loop cycle cap & open-request guard).
+    if review_gate is not None:
+        try:
+            gate_cfg = review_gate.settings()
+        except Exception:
+            gate_cfg = {}
+        if str(gate_cfg.get("mode") or "").strip().lower() == "pass_plus_lead_reviewer":
+            orch.phase_manager.set_phase_status(active.id, PhaseStatus.AWAITING_APPROVAL)
+            orch.events.emit(
+                EventType.STATUS,
+                f"Phase {active.id} checks passed — awaiting Lead Reviewer inspection & approval...",
+                level="warning",
+            )
 
-    newly_locked = orch.lock_manager.commit_phase_locks(
-        phase_id=active.id,
-        explicit_files=explicit_lock_list,
-        file_dependencies=dep_map,
-        verification_status=verification_label,
-    )
+            def _has_open_reqs() -> bool:
+                return bool(orch.live_request_manager.get_unresolved_for_phase(active.id))
 
-    # 5. Advance phase manifest
-    finished, next_phase = orch.phase_manager.advance_phase(
-        summary=summary or f"Completed Phase {active.id}",
-        locked_files=newly_locked,
-        declared_dependencies=dep_map,
+            def _keep_local_model_warm() -> None:
+                adapter = getattr(orch, "adapter", None)
+                if adapter is not None and hasattr(adapter, "discover_models"):
+                    try:
+                        adapter.discover_models()
+                    except Exception:
+                        pass
+
+            wait_res = review_gate.wait_for_lead_reviewer_approval(
+                active.id,
+                summary=summary or f"Phase {active.id} ({active.name}) passed verification",
+                touched_files=list(set(files_to_lock) | set(active.created_or_modified_files)),
+                has_open_live_requests=_has_open_reqs,
+                keep_alive_fn=_keep_local_model_warm,
+                stop_event=getattr(orch, "_stop_event", None),
+            )
+            if not wait_res.get("accepted", False):
+                orch.phase_manager.set_phase_status(active.id, PhaseStatus.ACTIVE)
+                reason_code = wait_res.get("reason") or "LEAD_REVIEWER_APPROVAL_REQUIRED"
+                orch.events.emit(
+                    EventType.PHASE_BLOCKED,
+                    f"Phase {active.id} blocked: {reason_code}",
+                    data={"phase_id": active.id, "reason": reason_code, "review_gate": wait_res},
+                    level="warning",
+                )
+                # Prevent local Executor from burning tokens in a tight complete_phase retry loop
+                # after escalation/timeout — pause cleanly until Owner approves or resumes.
+                if reason_code in (
+                    "REVIEW_APPROVAL_TIMEOUT_ESCALATED_TO_OWNER",
+                    "REVIEW_CYCLE_LIMIT_ESCALATED_TO_OWNER",
+                ):
+                    orch.events.emit(
+                        EventType.LOG,
+                        f"[PHASE GATE] Phase {active.id} escalated to Owner ({reason_code}). "
+                        "Auto-pausing Executor to avoid token waste. Click 'Approve Phase Gate' (or 'Resume') when ready.",
+                        level="warning",
+                    )
+                    pause_fn = getattr(orch, "pause", None)
+                    if callable(pause_fn):
+                        try:
+                            pause_fn(
+                                f"Auto-paused: Phase {active.id} escalated to Owner ({reason_code}).",
+                                reason_code=reason_code,
+                                phase_id=active.id,
+                            )
+                        except TypeError:
+                            try:
+                                pause_fn(
+                                    f"Auto-paused: Phase {active.id} escalated to Owner ({reason_code})."
+                                )
+                            except TypeError:
+                                try:
+                                    pause_fn()
+                                except Exception:
+                                    pass
+                        except Exception:
+                            pass
+                return {
+                    "accepted": False,
+                    "reason": reason_code,
+                    "message": wait_res.get("message") or "Lead Reviewer approval is required before closing this phase.",
+                    "review_gate": wait_res,
+                }
+            orch.phase_manager.set_phase_status(active.id, PhaseStatus.ACTIVE)
+
+    # 3b. Atomic pre-commit check against concurrent live/observer requests (DEF-01).
+    # Lock ordering: executor_lifecycle_lock -> live_request_manager._lock.
+    lifecycle_lock_getter = getattr(orch, "_get_executor_lifecycle_lock", None)
+    lifecycle_lock = (
+        lifecycle_lock_getter()
+        if callable(lifecycle_lock_getter)
+        else getattr(orch, "_executor_lifecycle_lock", None)
     )
-    orch.lock_manager.reset_session_reads()
-    term_runner = getattr(orch.verification_manager, "terminal_runner", None)
-    if term_runner is not None and hasattr(term_runner, "clear_low_risk_auto_approve"):
-        term_runner.clear_low_risk_auto_approve(active.id)
-    orch._phase_transitioned_this_turn = True
-    orch._project_finished = finished
+    lock_ctx = lifecycle_lock if lifecycle_lock is not None else nullcontext()
+    closed_observer_gate = False
+    with lock_ctx:
+        late_unresolved = orch.live_request_manager.get_unresolved_for_phase(active.id)
+        if late_unresolved:
+            unaddressed = [{"request_id": r.request_id, "prompt": r.prompt} for r in late_unresolved]
+            orch.events.emit(
+                EventType.PHASE_BLOCKED,
+                f"Phase {active.id} blocked: UNRESOLVED_LIVE_USER_REQUESTS ({len(late_unresolved)} arrived during verification)",
+                data={
+                    "phase_id": active.id,
+                    "reason": "UNRESOLVED_LIVE_USER_REQUESTS",
+                    "unresolved_request_ids": [r.request_id for r in late_unresolved],
+                },
+                level="warning",
+            )
+            orch.events.emit(
+                EventType.LOG,
+                f"[GATE REJECTED Phase {active.id}] {len(late_unresolved)} unresolved live request(s) arrived before closure: "
+                f"{[r.request_id for r in late_unresolved]}",
+                level="warning",
+            )
+            return {
+                "accepted": False,
+                "reason": "UNRESOLVED_LIVE_USER_REQUESTS",
+                "message": (
+                    "Phase cannot close because new live or observer requests arrived during verification. "
+                    "Address each request below, verify your changes, and call `complete_phase` again "
+                    "with their exact `request_id`s in `resolved_request_ids`."
+                ),
+                "unresolved_requests": unaddressed,
+                "acknowledged_ids": accepted_ids,
+            }
+        if is_final_phase:
+            orch._accepting_observer_requests = False
+            closed_observer_gate = True
+
+    try:
+        # 4. Commit file locks atomically
+        explicit_lock_list = list(set(files_to_lock) | set(active.created_or_modified_files))
+        dep_map: Dict[str, List[str]] = {}
+        if isinstance(raw_deps, dict):
+            for k, v in raw_deps.items():
+                if isinstance(v, list):
+                    dep_map[str(k)] = [str(x) for x in v]
+
+        newly_locked = orch.lock_manager.commit_phase_locks(
+            phase_id=active.id,
+            explicit_files=explicit_lock_list,
+            file_dependencies=dep_map,
+            verification_status=verification_label,
+        )
+
+        # 5. Advance phase manifest
+        finished, next_phase = orch.phase_manager.advance_phase(
+            summary=summary or f"Completed Phase {active.id}",
+            locked_files=newly_locked,
+            declared_dependencies=dep_map,
+        )
+        orch.lock_manager.reset_session_reads()
+        term_runner = getattr(orch.verification_manager, "terminal_runner", None)
+        if term_runner is not None and hasattr(term_runner, "clear_low_risk_auto_approve"):
+            term_runner.clear_low_risk_auto_approve(active.id)
+        with lock_ctx:
+            orch._phase_transitioned_this_turn = True
+            orch._project_finished = finished
+            if not finished and closed_observer_gate:
+                orch._accepting_observer_requests = True
+    except Exception:
+        if closed_observer_gate:
+            with lock_ctx:
+                if not getattr(orch, "_project_finished", False):
+                    orch._accepting_observer_requests = True
+        raise
 
     # 6. Persist consistent post-lock state & capture atomic Phase Milestone Snapshot
     plan = orch.phase_manager.plan
@@ -246,6 +491,20 @@ def execute_phase_completion_gate(orch: Any, args: Dict[str, Any]) -> Dict[str, 
                 f"[BACKUP WARNING] Failed to create Phase {active.id} milestone snapshot: {err}",
                 level="warning",
             )
+
+    orch.events.emit(
+        EventType.PHASE_COMPLETED,
+        f"Phase {active.id} ({active.name}) completed ({verification_label})",
+        data={
+            "phase_id": active.id,
+            "phase_name": active.name,
+            "verification_status": verification_label,
+            "locked_files_count": len(newly_locked),
+            "milestone_snapshot_id": milestone_snapshot_id,
+            "project_finished": finished,
+        },
+        level="success",
+    )
 
     if finished:
         orch.events.emit(

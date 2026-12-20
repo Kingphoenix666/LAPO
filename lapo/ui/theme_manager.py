@@ -1,8 +1,8 @@
 """Light/Dark theme styling and persistent UI preference bridge to shared UserSettings."""
 from __future__ import annotations
 import tkinter as tk
-from tkinter import ttk
-from typing import Any, Dict
+from tkinter import font as tkfont, ttk
+from typing import Any, Dict, Optional
 from lapo.config import (
     LEGACY_UI_PREFS_FILE,
     UserSettings,
@@ -24,6 +24,7 @@ DARK_THEME: Dict[str, str] = {
     "warning": "#d29922",
     "danger": "#f85149",
     "border": "#2a394a",
+    "frame_border": "#8f7e49",
     "entry_bg": "#0b1117",
     "entry_fg": "#e6edf3",
     "text_bg": "#0b1016",
@@ -50,6 +51,7 @@ LIGHT_THEME: Dict[str, str] = {
     "warning": "#9a6700",
     "danger": "#cf222e",
     "border": "#d0d7de",
+    "frame_border": "#c5ced8",
     "entry_bg": "#ffffff",
     "entry_fg": "#1c2430",
     "text_bg": "#ffffff",
@@ -78,45 +80,81 @@ def save_ui_prefs(prefs: Dict[str, Any]) -> None:
         pass
 class ThemeManager:
     """Applies cohesive Light or Dark palettes across ttk and classic tk widgets."""
-    def __init__(self, root: tk.Tk, initial_theme: str = "dark") -> None:
+    def __init__(
+        self,
+        root: tk.Tk,
+        initial_theme: str = "dark",
+        *,
+        ui_font_size: int = 10,
+        dark_gold_borders: bool = True,
+    ) -> None:
         self.root = root
         self.style = ttk.Style(root)
         try:
             self.style.theme_use("clam")
         except tk.TclError:
             pass
+        self.ui_font_size: int = max(8, min(16, int(ui_font_size)))
+        self.dark_gold_borders: bool = bool(dark_gold_borders)
         self.current: Dict[str, str] = DARK_THEME if initial_theme != "light" else LIGHT_THEME
         self._registered_treeviews: list[Any] = []
     def register_treeview(self, enhancer: Any) -> None:
         if enhancer not in self._registered_treeviews:
             self._registered_treeviews.append(enhancer)
-    def apply(self, theme_name: str) -> Dict[str, str]:
-        palette = LIGHT_THEME if theme_name == "light" else DARK_THEME
+    def apply(
+        self,
+        theme_name: str,
+        *,
+        ui_font_size: Optional[int] = None,
+        dark_gold_borders: Optional[bool] = None,
+    ) -> Dict[str, str]:
+        if ui_font_size is not None:
+            self.ui_font_size = max(8, min(16, int(ui_font_size)))
+        if dark_gold_borders is not None:
+            self.dark_gold_borders = bool(dark_gold_borders)
+        base_palette = LIGHT_THEME if theme_name == "light" else DARK_THEME
+        palette = dict(base_palette)
+        active_border = (
+            palette["frame_border"]
+            if (palette["name"] == "dark" and self.dark_gold_borders)
+            else palette["border"]
+        )
+        palette["active_frame_border"] = active_border
         self.current = palette
         s = self.style
+        pt = self.ui_font_size
+        title_pt = min(20, pt + 3)
+        badge_pt = max(8, pt - 1)
+        row_h = max(24, int(round(pt * 2.55)))
+        for font_name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
+            try:
+                tkfont.nametofont(font_name).configure(family="Segoe UI", size=pt)
+            except Exception:
+                pass
         self.root.configure(bg=palette["bg"])
         self.root.option_add("*TCombobox*Listbox.background", palette["entry_bg"])
         self.root.option_add("*TCombobox*Listbox.foreground", palette["entry_fg"])
         self.root.option_add("*TCombobox*Listbox.selectBackground", palette["select_bg"])
         self.root.option_add("*TCombobox*Listbox.selectForeground", palette["select_fg"])
-        s.configure(".", background=palette["bg"], foreground=palette["fg"], font=("Segoe UI", 9))
+        self.root.option_add("*TCombobox*Listbox.font", ("Segoe UI", pt))
+        s.configure(".", background=palette["bg"], foreground=palette["fg"], font=("Segoe UI", pt))
         s.configure("TFrame", background=palette["bg"])
         s.configure("Panel.TFrame", background=palette["panel_bg"])
         s.configure("Card.TFrame", background=palette["card_bg"])
-        s.configure("TSeparator", background=palette["border"])
+        s.configure("TSeparator", background=active_border)
         s.configure(
             "TLabelframe",
             background=palette["panel_bg"],
             foreground=palette["accent"],
-            bordercolor=palette["border"],
-            lightcolor=palette["border"],
-            darkcolor=palette["border"],
+            bordercolor=active_border,
+            lightcolor=active_border,
+            darkcolor=active_border,
         )
         s.configure(
             "TLabelframe.Label",
             background=palette["panel_bg"],
             foreground=palette["accent"],
-            font=("Segoe UI", 9, "bold"),
+            font=("Segoe UI", pt, "bold"),
         )
         # Labels & semantic status badges
         s.configure("TLabel", background=palette["panel_bg"], foreground=palette["fg"])
@@ -125,21 +163,21 @@ class ThemeManager:
         s.configure("Muted.TLabel", background=palette["panel_bg"], foreground=palette["muted_fg"])
         s.configure("Card.TLabel", background=palette["card_bg"], foreground=palette["fg"])
         s.configure("CardMuted.TLabel", background=palette["card_bg"], foreground=palette["muted_fg"])
-        s.configure("Section.TLabel", background=palette["panel_bg"], foreground=palette["accent"], font=("Segoe UI", 9, "bold"))
-        s.configure("Title.TLabel", background=palette["bg"], foreground=palette["fg"], font=("Segoe UI", 12, "bold"))
-        s.configure("Success.TLabel", background=palette["panel_bg"], foreground=palette["success"], font=("Segoe UI", 9, "bold"))
-        s.configure("Warning.TLabel", background=palette["panel_bg"], foreground=palette["warning"], font=("Segoe UI", 9, "bold"))
-        s.configure("Danger.TLabel", background=palette["panel_bg"], foreground=palette["danger"], font=("Segoe UI", 9, "bold"))
-        s.configure("Badge.TLabel", background=palette["card_bg"], foreground=palette["fg"], padding=(6, 2), font=("Segoe UI", 8, "bold"))
-        s.configure("WarnBadge.TLabel", background=palette["card_bg"], foreground=palette["warning"], padding=(6, 2), font=("Segoe UI", 8, "bold"))
-        s.configure("DangerBadge.TLabel", background=palette["card_bg"], foreground=palette["danger"], padding=(6, 2), font=("Segoe UI", 8, "bold"))
+        s.configure("Section.TLabel", background=palette["panel_bg"], foreground=palette["accent"], font=("Segoe UI", pt, "bold"))
+        s.configure("Title.TLabel", background=palette["bg"], foreground=palette["fg"], font=("Segoe UI", title_pt, "bold"))
+        s.configure("Success.TLabel", background=palette["panel_bg"], foreground=palette["success"], font=("Segoe UI", pt, "bold"))
+        s.configure("Warning.TLabel", background=palette["panel_bg"], foreground=palette["warning"], font=("Segoe UI", pt, "bold"))
+        s.configure("Danger.TLabel", background=palette["panel_bg"], foreground=palette["danger"], font=("Segoe UI", pt, "bold"))
+        s.configure("Badge.TLabel", background=palette["card_bg"], foreground=palette["fg"], padding=(6, 2), font=("Segoe UI", badge_pt, "bold"))
+        s.configure("WarnBadge.TLabel", background=palette["card_bg"], foreground=palette["warning"], padding=(6, 2), font=("Segoe UI", badge_pt, "bold"))
+        s.configure("DangerBadge.TLabel", background=palette["card_bg"], foreground=palette["danger"], padding=(6, 2), font=("Segoe UI", badge_pt, "bold"))
         # Text inputs, comboboxes & spinboxes
         s.configure(
             "TEntry",
             fieldbackground=palette["entry_bg"],
             foreground=palette["entry_fg"],
             insertcolor=palette["fg"],
-            bordercolor=palette["border"],
+            bordercolor=active_border,
         )
         s.map(
             "TEntry",
@@ -152,7 +190,7 @@ class ThemeManager:
             background=palette["card_bg"],
             foreground=palette["entry_fg"],
             arrowcolor=palette["fg"],
-            bordercolor=palette["border"],
+            bordercolor=active_border,
             insertcolor=palette["fg"],
         )
         s.map(
@@ -166,7 +204,7 @@ class ThemeManager:
             background=palette["card_bg"],
             foreground=palette["entry_fg"],
             arrowcolor=palette["fg"],
-            bordercolor=palette["border"],
+            bordercolor=active_border,
         )
         s.map(
             "TCombobox",
@@ -205,8 +243,9 @@ class ThemeManager:
             "TButton",
             background=palette["card_bg"],
             foreground=palette["fg"],
-            bordercolor=palette["border"],
+            bordercolor=active_border,
             padding=(8, 4),
+            font=("Segoe UI", pt),
         )
         s.map(
             "TButton",
@@ -217,7 +256,7 @@ class ThemeManager:
             "Accent.TButton",
             background=palette["accent"],
             foreground="#ffffff",
-            font=("Segoe UI", 9, "bold"),
+            font=("Segoe UI", pt, "bold"),
             padding=(10, 5),
         )
         s.map(
@@ -228,7 +267,7 @@ class ThemeManager:
             "Success.TButton",
             background=palette["success"],
             foreground="#ffffff",
-            font=("Segoe UI", 9, "bold"),
+            font=("Segoe UI", pt, "bold"),
             padding=(12, 6),
         )
         s.map("Success.TButton", background=[("disabled", palette["border"])])
@@ -236,7 +275,7 @@ class ThemeManager:
             "Warning.TButton",
             background=palette["warning"],
             foreground="#0e141b",
-            font=("Segoe UI", 9, "bold"),
+            font=("Segoe UI", pt, "bold"),
             padding=(10, 5),
         )
         s.map("Warning.TButton", background=[("disabled", palette["border"])])
@@ -244,17 +283,19 @@ class ThemeManager:
             "Danger.TButton",
             background=palette["danger"],
             foreground="#ffffff",
-            font=("Segoe UI", 9, "bold"),
+            font=("Segoe UI", pt, "bold"),
             padding=(10, 5),
         )
         s.map("Danger.TButton", background=[("disabled", palette["border"])])
         # Notebooks, Treeviews, Progressbar & PanedWindow
-        s.configure("TNotebook", background=palette["panel_bg"], bordercolor=palette["border"])
+        s.configure("TNotebook", background=palette["panel_bg"], bordercolor=active_border)
         s.configure(
             "TNotebook.Tab",
             background=palette["tab_bg"],
             foreground=palette["muted_fg"],
+            bordercolor=active_border,
             padding=(10, 5),
+            font=("Segoe UI", pt),
         )
         s.map(
             "TNotebook.Tab",
@@ -266,16 +307,17 @@ class ThemeManager:
             background=palette["text_bg"],
             fieldbackground=palette["text_bg"],
             foreground=palette["text_fg"],
-            bordercolor=palette["border"],
-            rowheight=25,
+            bordercolor=active_border,
+            rowheight=row_h,
+            font=("Segoe UI", pt),
         )
         s.configure(
             "Treeview.Heading",
             background=palette["card_bg"],
             foreground=palette["fg"],
-            bordercolor=palette["border"],
+            bordercolor=active_border,
             relief="raised",
-            font=("Segoe UI", 9, "bold"),
+            font=("Segoe UI", pt, "bold"),
         )
         s.map(
             "Treeview",

@@ -135,19 +135,58 @@ def bridge_manual_approval(
     done.wait()
     return holder["res"]
 def bridge_final_review(win: Any, report_dict: Dict[str, Any], report_md: str) -> Tuple[bool, bool]:
+    """Open one non-modal final report and always release the waiting worker."""
     done = threading.Event()
     holder: Dict[str, Tuple[bool, bool]] = {"res": (False, False)}
+    pending_event = getattr(win, "_final_review_done_event", None)
+    if pending_event is not None and not pending_event.is_set():
+        # A final-review worker is already waiting; do not overwrite its shutdown handle.
+        return holder["res"]
+    # Let the main-window shutdown path release the worker even if Tk cancels
+    # a scheduled callback before it begins executing.
+    win._final_review_done_event = done
+
     def _open() -> None:
-        if win._closing or not win.root.winfo_exists():
+        dlg = None
+        try:
+            if win._closing or not win.root.winfo_exists():
+                return
+
+            existing = getattr(win, "_final_review_dialog", None)
+            if existing is not None:
+                try:
+                    if existing.winfo_exists():
+                        # A concurrent final-review request must not reuse stale report
+                        # contents or start a second wait_window() on the same Toplevel.
+                        return
+                except tk.TclError:
+                    pass
+                win._final_review_dialog = None
+
+            dlg = FinalReviewDialog(win.root, win.theme, report_dict, report_md)
+            win._final_review_dialog = dlg
+
+            # wait_window keeps the worker's result contract but does not grab input.
+            win.root.wait_window(dlg)
+            if not win._closing:
+                holder["res"] = dlg.result
+        except (tk.TclError, RuntimeError):
+            # GUI teardown or a destroyed Tcl interpreter is a fail-closed rejection.
+            holder["res"] = (False, False)
+        finally:
+            if dlg is not None and getattr(win, "_final_review_dialog", None) is dlg:
+                win._final_review_dialog = None
             done.set()
-            return
-        restore_root_for_modal(win.root)
-        dlg = FinalReviewDialog(win.root, win.theme, report_dict, report_md)
-        focus_modal_window(dlg)
-        win.root.wait_window(dlg)
-        holder["res"] = dlg.result
+            if getattr(win, "_final_review_done_event", None) is done:
+                win._final_review_done_event = None
+
+    try:
+        win.root.after(0, _open)
+    except (tk.TclError, RuntimeError):
+        # The root may already be in teardown before the callback is scheduled.
         done.set()
-    win.root.after(0, _open)
+        if getattr(win, "_final_review_done_event", None) is done:
+            win._final_review_done_event = None
     done.wait()
     return holder["res"]
 def bridge_terminal_approval(win: Any, request: TerminalApprovalRequest) -> Tuple[bool, str]:
@@ -398,7 +437,11 @@ def launch_orchestrator_thread(
         except Exception as exc:
             win._event_bus.emit(EventType.ERROR, f"Fatal error: {exc}", level="error")
         finally:
-            win.root.after(0, lambda: win._set_running_ui_state(False))
+            if not getattr(win, "_closing", False):
+                try:
+                    win.root.after(0, lambda: win._set_running_ui_state(False))
+                except (tk.TclError, RuntimeError):
+                    pass
     win._worker_thread = threading.Thread(target=_worker, name="LAPO-OrchestratorWorker", daemon=True)
     win._worker_thread.start()
 def poll_events(win: Any) -> None:
@@ -454,10 +497,19 @@ def poll_events(win: Any) -> None:
                 win._set_status_text(f"Status: {evt.message}")
                 win.monitor.append_activity(f"[DONE] {evt.message}", evt.level)
                 win.lock_panel.refresh_from_disk()
+                review_panel = getattr(win, "review_panel", None)
+                if review_panel is not None:
+                    try:
+                        review_panel.refresh_from_disk(preserve_view=True)
+                    except Exception:
+                        pass
             else:
                 win.monitor.append_activity(evt.message, evt.level)
         if thinking_buf:
             win.monitor.append_thinking("".join(thinking_buf))
         if output_buf:
             win.monitor.append_output("".join(output_buf))
+    sync_fn = getattr(win, "_sync_pause_resume_buttons", None)
+    if callable(sync_fn):
+        sync_fn()
     win.root.after(50, win._poll_events)

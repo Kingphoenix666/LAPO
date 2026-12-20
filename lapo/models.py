@@ -51,7 +51,11 @@ def atomic_write_text(
     unique_tag = f"{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}"
     tmp_path = path.parent / f"{path.name}.{unique_tag}.tmp"
     try:
-        tmp_path.write_text(text, encoding="utf-8")
+        # Preserve the exact UTF-8 bytes across platforms. On Windows, the default
+        # newline=None translation would otherwise rewrite LF as CRLF and invalidate
+        # SHA-256 hashes for committed source snapshots.
+        with tmp_path.open("w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
         attempts = max(1, int(max_retries))
         for attempt in range(attempts):
             try:
@@ -432,12 +436,27 @@ class LiveUserRequest:
     delivered_to_model: bool = False
     resolved: bool = False
     resolved_at: Optional[str] = None
+    # Phase 4 backward-compatible multi-agent supervision metadata
+    origin_type: str = "user"  # "user" | "multi_agent_review" | "arbiter"
+    origin_actor_id: Optional[str] = None
+    finding_ids: List[str] = field(default_factory=list)
+    authority_policy_id: Optional[str] = None
+    evidence_revision_ids: List[str] = field(default_factory=list)
+    priority: str = "normal"  # "critical" | "high" | "medium" | "low" | "normal" | "info"
+    dedupe_key: Optional[str] = None
+    delivery_state: str = "queued"  # "queued" | "delivered" | "resolved" | "superseded" | "cancelled"
+    delivery_policy: str = "safe_tool_boundary"  # "safe_tool_boundary" | "after_current_turn" | "before_phase_completion" | "manual"
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "LiveUserRequest":
+        delivered = bool(data.get("delivered_to_model", False))
+        resolved = bool(data.get("resolved", False))
+        default_state = "resolved" if resolved else ("delivered" if delivered else "queued")
+        raw_findings = data.get("finding_ids")
+        raw_revisions = data.get("evidence_revision_ids")
         return cls(
             request_id=str(data["request_id"]),
             phase=str(data.get("phase", "active")),
@@ -445,9 +464,18 @@ class LiveUserRequest:
             timestamp=str(data.get("timestamp", utc_now_iso())),
             source_file=str(data.get("source_file", "user_request.json")),
             archived_file=str(data.get("archived_file", "")),
-            delivered_to_model=bool(data.get("delivered_to_model", False)),
-            resolved=bool(data.get("resolved", False)),
+            delivered_to_model=delivered,
+            resolved=resolved,
             resolved_at=data.get("resolved_at"),
+            origin_type=str(data.get("origin_type") or "user"),
+            origin_actor_id=(str(data["origin_actor_id"]) if data.get("origin_actor_id") else None),
+            finding_ids=[str(x) for x in raw_findings] if isinstance(raw_findings, list) else [],
+            authority_policy_id=(str(data["authority_policy_id"]) if data.get("authority_policy_id") else None),
+            evidence_revision_ids=[str(x) for x in raw_revisions] if isinstance(raw_revisions, list) else [],
+            priority=str(data.get("priority") or "normal"),
+            dedupe_key=(str(data["dedupe_key"]) if data.get("dedupe_key") else None),
+            delivery_state=str(data.get("delivery_state") or default_state),
+            delivery_policy=str(data.get("delivery_policy") or "safe_tool_boundary"),
         )
 
 

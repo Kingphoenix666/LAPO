@@ -365,7 +365,7 @@ def test_locked_file_policies_on_terminal_side_effect(tmp_path: Path, policy: st
         assert locked_file.read_text(encoding="utf-8") == "ORIGINAL = 1\n"
         q_rel = altered["quarantined_path"]
         assert q_rel and q_rel.startswith(".orchestrator/quarantine/")
-        q_abs = cfg.workspace_dir / q_rel
+        q_abs = cfg.orchestrator_dir / "quarantine" / Path(q_rel).name
         assert q_abs.is_file()
         assert q_abs.read_text(encoding="utf-8") == "MUTATED_BY_SHELL = 999\n"
     else:

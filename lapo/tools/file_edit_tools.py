@@ -75,6 +75,70 @@ class FileEditTools:
     def __init__(self, host: WorkspaceTools) -> None:
         self._host = host
 
+    def _record_committed_change(
+        self,
+        rel_posix: str,
+        *,
+        operation: str,
+        new_content: Optional[str],
+        previous_content: Optional[str],
+        source: str,
+        deleted: bool = False,
+    ) -> Dict[str, Any]:
+        """Record a post-commit revision in ActivityJournal (if attached) and emit FILE_COMMITTED."""
+        h = self._host
+        try:
+            phase_id = int(h._get_active_phase_id())
+        except Exception:
+            phase_id = None
+
+        content_hash = "" if (deleted or new_content is None) else sha256_bytes(str(new_content).encode("utf-8"))
+        file_revision_id: Optional[str] = None
+        journaled = False
+        journal = getattr(h, "activity_journal", None)
+        if journal is not None and hasattr(journal, "record_file_revision"):
+            try:
+                rec = journal.record_file_revision(
+                    rel_posix,
+                    operation=operation,
+                    new_content=new_content,
+                    previous_content=previous_content,
+                    phase_id=phase_id,
+                    actor_id="executor:local",
+                    actor_role="executor",
+                    source=source,
+                    deleted=deleted,
+                    emit_event=True,
+                )
+                file_revision_id = rec.file_revision_id
+                content_hash = rec.content_hash
+                journaled = True
+            except Exception:
+                journaled = False
+
+        evt_data: Dict[str, Any] = {
+            "path": rel_posix,
+            "operation": operation,
+            "source": source,
+            "phase_id": phase_id,
+            "content_hash": content_hash,
+            "deleted": bool(deleted),
+            "_journaled": journaled,
+        }
+        if file_revision_id:
+            evt_data["file_revision_id"] = file_revision_id
+        h.events.emit(
+            EventType.FILE_COMMITTED,
+            f"Committed {operation} on '{rel_posix}'"
+            + (f" ({file_revision_id})" if file_revision_id else ""),
+            data=evt_data,
+            level="info",
+        )
+        out: Dict[str, Any] = {"content_hash": content_hash}
+        if file_revision_id:
+            out["file_revision_id"] = file_revision_id
+        return out
+
     @staticmethod
     def has_line_number_prefix(snippet: str) -> bool:
         non_empty = [ln for ln in snippet.splitlines() if ln.strip()]
@@ -153,6 +217,9 @@ class FileEditTools:
                     'or pass allow_shrink=true (or <file path="..." allow_shrink="true">) if this deletion is intentional.'
                 )
 
+        prev_content = (
+            target.read_text(encoding="utf-8", errors="replace") if is_existing else None
+        )
         backup_name = h._backup_existing_file(target, rel_posix) if (is_existing and not is_placeholder) else None
         atomic_write_text(target, content)
 
@@ -160,6 +227,16 @@ class FileEditTools:
         h.lock_manager.record_read(rel_posix)
         if h._on_file_modified:
             h._on_file_modified(rel_posix)
+
+        op_kind = "inline_write" if str(source or "").startswith("inline") else "write"
+        rev_meta = self._record_committed_change(
+            rel_posix,
+            operation=op_kind,
+            new_content=content,
+            previous_content=prev_content,
+            source=source,
+            deleted=False,
+        )
 
         fp = h.verification_manager.compute_worktree_fingerprint()
         result: Dict[str, Any] = {
@@ -170,6 +247,7 @@ class FileEditTools:
             "lines_written": len(content.splitlines()),
             "backup": backup_name,
             "worktree_fingerprint": fp,
+            **rev_meta,
         }
         if backup_name:
             result["restore_hint"] = f"Use restore_backup(path='{rel_posix}', backup_name='{backup_name}') to revert."
@@ -302,16 +380,26 @@ class FileEditTools:
             h._validate_content_safety(new_str)
 
         if not is_existing or is_placeholder:
+            prev_content = target.read_text(encoding="utf-8", errors="replace") if is_existing else None
             atomic_write_text(target, new_str)
             h.lock_manager.mark_modified(rel_posix)
             h.lock_manager.record_read(rel_posix)
             if h._on_file_modified:
                 h._on_file_modified(rel_posix)
+            rev_meta = self._record_committed_change(
+                rel_posix,
+                operation="patch",
+                new_content=new_str,
+                previous_content=prev_content,
+                source="patch_file",
+                deleted=False,
+            )
             return json.dumps(
                 {
                     "status": "created_from_patch" if not is_existing else "overwrote_placeholder",
                     "path": rel_posix,
                     "worktree_fingerprint": h.verification_manager.compute_worktree_fingerprint(),
+                    **rev_meta,
                 },
                 ensure_ascii=False,
             )
@@ -341,6 +429,14 @@ class FileEditTools:
         h.lock_manager.mark_modified(rel_posix)
         if h._on_file_modified:
             h._on_file_modified(rel_posix)
+        rev_meta = self._record_committed_change(
+            rel_posix,
+            operation="patch",
+            new_content=updated,
+            previous_content=content,
+            source="patch_file",
+            deleted=False,
+        )
 
         return json.dumps(
             {
@@ -348,6 +444,7 @@ class FileEditTools:
                 "path": rel_posix,
                 "backup": backup_name,
                 "worktree_fingerprint": h.verification_manager.compute_worktree_fingerprint(),
+                **rev_meta,
             },
             ensure_ascii=False,
         )
@@ -440,6 +537,14 @@ class FileEditTools:
         h.lock_manager.mark_modified(rel_posix)
         if h._on_file_modified:
             h._on_file_modified(rel_posix)
+        rev_meta = self._record_committed_change(
+            rel_posix,
+            operation="multi_patch",
+            new_content=updated,
+            previous_content=content,
+            source="multi_patch_file",
+            deleted=False,
+        )
         new_bytes = updated.encode("utf-8")
         return json.dumps(
             {
@@ -451,6 +556,7 @@ class FileEditTools:
                 "sha256": sha256_bytes(new_bytes),
                 "backup": backup_name,
                 "worktree_fingerprint": h.verification_manager.compute_worktree_fingerprint(),
+                **rev_meta,
             },
             ensure_ascii=False,
         )
@@ -489,6 +595,7 @@ class FileEditTools:
             )
             updated = existing + sep + addition
         else:
+            existing = None
             updated = addition
         h._validate_content_safety(updated)
         backup_name = h._backup_existing_file(target, rel_posix) if (is_existing and not is_placeholder) else None
@@ -497,6 +604,14 @@ class FileEditTools:
         h.lock_manager.record_read(rel_posix)
         if h._on_file_modified:
             h._on_file_modified(rel_posix)
+        rev_meta = self._record_committed_change(
+            rel_posix,
+            operation="append",
+            new_content=updated,
+            previous_content=existing,
+            source="append_file",
+            deleted=False,
+        )
         updated_bytes = updated.encode("utf-8")
         return json.dumps(
             {
@@ -509,6 +624,7 @@ class FileEditTools:
                 "sha256": sha256_bytes(updated_bytes),
                 "backup": backup_name,
                 "worktree_fingerprint": h.verification_manager.compute_worktree_fingerprint(),
+                **rev_meta,
             },
             ensure_ascii=False,
         )
@@ -527,8 +643,17 @@ class FileEditTools:
         allowed, reason_msg = h.lock_manager.check_delete_permission(rel_posix)
         if not allowed:
             raise PermissionError(reason_msg)
+        prev_content = target.read_text(encoding="utf-8", errors="replace")
         backup_name = h._backup_existing_file(target, rel_posix)
         target.unlink()
+        rev_meta = self._record_committed_change(
+            rel_posix,
+            operation="delete",
+            new_content=None,
+            previous_content=prev_content,
+            source="delete_file",
+            deleted=True,
+        )
         return json.dumps(
             {
                 "status": "deleted",
@@ -536,6 +661,7 @@ class FileEditTools:
                 "backup": backup_name,
                 "reason": str(args.get("reason", "")).strip()[:200],
                 "worktree_fingerprint": h.verification_manager.compute_worktree_fingerprint(),
+                **rev_meta,
             },
             ensure_ascii=False,
         )
@@ -597,6 +723,7 @@ class FileEditTools:
 
         restored_content = backup_file.read_text(encoding="utf-8", errors="replace")
         h._validate_content_safety(restored_content)
+        prev_content = target.read_text(encoding="utf-8", errors="replace") if is_existing else None
         pre_restore_backup = (
             h._backup_existing_file(target, rel_posix) if (is_existing and not is_placeholder) else None
         )
@@ -605,6 +732,14 @@ class FileEditTools:
         h.lock_manager.record_read(rel_posix)
         if h._on_file_modified:
             h._on_file_modified(rel_posix)
+        rev_meta = self._record_committed_change(
+            rel_posix,
+            operation="restore",
+            new_content=restored_content,
+            previous_content=prev_content,
+            source="restore_backup",
+            deleted=False,
+        )
 
         return json.dumps(
             {
@@ -615,6 +750,7 @@ class FileEditTools:
                 "bytes_restored": len(restored_content.encode("utf-8")),
                 "lines_restored": len(restored_content.splitlines()),
                 "worktree_fingerprint": h.verification_manager.compute_worktree_fingerprint(),
+                **rev_meta,
             },
             ensure_ascii=False,
         )

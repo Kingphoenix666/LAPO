@@ -122,6 +122,8 @@ def handle_tool_turn(
     ran_terminal = False
     probe_keys_this_turn: List[Tuple[Any, ...]] = []
     text_results: List[str] = []
+    write_outcomes: Dict[str, str] = {}
+    orch._last_turn_write_outcomes = write_outcomes
 
     for tc in calls:
         fn_name = ((tc.get("function") or {}).get("name") or "") if is_native else tc.name
@@ -167,10 +169,27 @@ def handle_tool_turn(
                 f"[TOOL RESULT] {fn_name}: {tool_output[:240]}",
                 data={"name": fn_name, "output_preview": tool_output[:500]},
             )
+            tc_call_id = tc.get("id") or f"call_{int(time.time())}"
+            if fn_name == "write_file":
+                w_outcome = "SUCCESS"
+                try:
+                    parsed_out = json.loads(tool_output)
+                    if isinstance(parsed_out, dict) and parsed_out.get("error"):
+                        err_txt = str(parsed_out.get("error"))
+                        w_outcome = "BLOCKED" if "COMPACTION_STUB_BLOCKED" in err_txt else "FAILED"
+                except Exception:
+                    pass
+                write_outcomes[str(tc_call_id)] = w_outcome
+                if isinstance(fn_args, dict):
+                    w_path_norm = str(fn_args.get("path") or "").strip().replace("\\", "/")
+                    while w_path_norm.startswith("./"):
+                        w_path_norm = w_path_norm[2:]
+                    if w_path_norm:
+                        write_outcomes[w_path_norm] = w_outcome
             orch._messages.append(
                 {
                     "role": "tool",
-                    "tool_call_id": tc.get("id") or f"call_{int(time.time())}",
+                    "tool_call_id": tc_call_id,
                     "name": fn_name,
                     "content": tool_output,
                 }

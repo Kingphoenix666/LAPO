@@ -33,6 +33,7 @@ from lapo.cli_config import (
     _load_workspace_config,
 )
 from lapo.cli_parser import build_parser
+from lapo.cli_review import cmd_review
 
 __all__ = [
     "_cli_event_printer",
@@ -51,6 +52,7 @@ __all__ = [
     "cmd_profiles",
     "cmd_request",
     "cmd_restore",
+    "cmd_review",
     "cmd_run_or_resume",
     "cmd_scan_model",
     "cmd_settings",
@@ -77,6 +79,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "delete-backup": cmd_delete_backup,
         "request": cmd_request,
         "unlock": cmd_unlock,
+        "review": cmd_review,
     }
     handler = dispatch.get(args.command)
     if handler is not None:

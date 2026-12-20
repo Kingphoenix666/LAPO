@@ -4,34 +4,51 @@ Supports both idle full configuration and Live Mid-Run Mode (hot-reloading proxi
 timeouts, terminal profile, and backup schedule without stopping execution).
 """
 from __future__ import annotations
-from lapo.supervision.models import DEFAULT_EFFORT_MAP, DEFAULT_LAYA_BASE_URL, SUPPORTED_LAYA_MODES, LayaConfig
+
 import re
 import threading
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Any, Callable, Dict, List, Optional
+
 from lapo.config import (
     DEFAULT_BACKUP_EXCLUDES,
     LAPO_EXECUTION_PROFILES,
     LAPO_PROFILE_HELP_TEXT,
     STRATA_HOTROD_PROFILES,
-    SUPPORTED_REASONING_EFFORTS,
     SUPPORTED_BACKUP_STORAGE_MODES,
     SUPPORTED_BACKUP_UNITS,
     SUPPORTED_LOCKED_FILE_POLICIES,
+    SUPPORTED_REASONING_EFFORTS,
     SUPPORTED_TERMINAL_PROFILES,
     SUPPORTED_TERMINAL_SHELLS,
     SUPPORTED_TOOL_PROTOCOLS,
     BackupConfig,
+    McpConfig,
     RuntimeConfig,
+    StateStorageConfig,
     TerminalConfig,
     normalize_proxy_url,
     probe_proxy_tcp,
 )
+from lapo.mcp.manager import McpServerManager
+from lapo.supervision.models import (
+    DEFAULT_EFFORT_MAP,
+    DEFAULT_LAYA_BASE_URL,
+    SUPPORTED_LAYA_MODES,
+    LayaConfig,
+)
+from lapo.ui.mcp_settings_tab import McpSettingsTab
+from lapo.ui.review_settings_tab import ReviewSettingsTab
+from lapo.ui.team_hub_tab import TeamHubTab
 from lapo.ui.theme_manager import ThemeManager
+from lapo.ui.treeview_helpers import bind_smart_canvas_scroll
+
 CONTEXT_PRESETS = ("auto", "32K", "64K", "128K", "256K", "512K", "1M")
 REASONING_EFFORT_CHOICES = ("inherit",) + SUPPORTED_REASONING_EFFORTS
+
+
 def _parse_optional_budget_input(raw: str) -> Optional[int]:
     """Parse reasoning budget entry text: blank -> None, '0' -> 0, positive int -> int; rejects floats/negatives."""
     text = (raw or "").strip()
@@ -42,13 +59,18 @@ def _parse_optional_budget_input(raw: str) -> Optional[int]:
             f"Invalid Reasoning Budget '{raw}'. Leave blank to inherit, enter 0, or enter a positive integer."
         )
     return int(text)
+
+
 class SettingsDialog(tk.Toplevel):
     """
     Modal tabbed settings window:
     - Tab 1: General & Engine (Context, HotRod, Watchdog, Budgets, Proxy Routing)
     - Tab 2: Terminal & Security (Profiles, Shell, Timeout, Locked-File Policy, Allowlist)
     - Tab 3: Backup & Rollback (Phase Milestones, Periodic Interval, Storage Path, Retention)
+    - Tab 4: Laya Supervision (Sidecar Mode, Paths, Guardrails & Effort Map)
+    - Tab 5: MCP & State (Decoupled State Root, Built-in MCP Server, Port, Token & OS Firewall)
     """
+
     def __init__(
         self,
         parent: tk.Misc,
@@ -58,27 +80,34 @@ class SettingsDialog(tk.Toplevel):
         initial_tab: int = 0,
         on_open_rollback: Optional[Callable[[], None]] = None,
         running_mode: bool = False,
+        mcp_manager: Optional[McpServerManager] = None,
+        orchestrator_dir: Optional[Path] = None,
+        default_review_policy: Optional[Dict[str, Any]] = None,
+        team_helper_host: Any = None,
     ) -> None:
         super().__init__(parent)
         self.theme = theme_manager
         self.workspace_dir = workspace_dir
+        self.orchestrator_dir = orchestrator_dir
+        self._default_review_policy = dict(default_review_policy) if isinstance(default_review_policy, dict) else None
         self._on_open_rollback = on_open_rollback
         self.running_mode = bool(running_mode)
+        self.mcp_manager = mcp_manager
+        self._team_helper_host = team_helper_host
         self.result: Optional[Dict[str, Any]] = None
         self.title("LAPO Settings (Live Mid-Run Mode)" if self.running_mode else "LAPO Settings")
         self.theme.style_toplevel(self)
         # Do NOT call transient(parent) so native Windows Maximize button stays enabled
         self.grab_set()
-        width, height = 820, 660
-        self.minsize(720, 560)
-        self._center_on_parent(parent, width, height)
         self._init_variables(initial_state)
         self._build_ui(initial_tab=initial_tab)
         self._refresh_terminal_state()
         self._refresh_backup_state()
         self._refresh_laya_state()
+        self._fit_dialog_responsively(parent)
         self.bind("<Escape>", lambda _e: self._on_cancel())
         self.protocol("WM_DELETE_WINDOW", self._on_cancel)
+
     def _center_on_parent(self, parent: tk.Misc, width: int, height: int) -> None:
         try:
             parent.update_idletasks()
@@ -91,6 +120,61 @@ class SettingsDialog(tk.Toplevel):
         except Exception:
             x, y = 80, 60
         self.geometry(f"{width}x{height}+{x}+{y}")
+
+    def _fit_dialog_responsively(self, parent: tk.Misc) -> None:
+        """Size and center SettingsDialog based on active UI font size, all Notebook tab widths, and screen bounds."""
+        from tkinter import font as tkfont
+
+        try:
+            self.update_idletasks()
+            parent.update_idletasks()
+
+            pt = int(getattr(self.theme, "ui_font_size", 10) or 10)
+            scale = max(1.0, pt / 10.0)
+
+            tab_font = tkfont.Font(family="Segoe UI", size=pt)
+            tabs_w = 0
+            for tab_id in self.notebook.tabs():
+                label = str(self.notebook.tab(tab_id, "text") or "")
+                tabs_w += int(tab_font.measure(label)) + 30
+            tabs_needed_w = tabs_w + 64
+
+            screen_w = max(800, int(self.winfo_screenwidth()))
+            screen_h = max(600, int(self.winfo_screenheight()))
+            max_w = max(800, int(screen_w * 0.94))
+            max_h = max(600, int(screen_h * 0.90))
+
+            req_w = int(self.winfo_reqwidth())
+            req_h = int(self.winfo_reqheight())
+
+            base_w = int(round(1020 * scale))
+            base_h = int(round(700 * scale))
+
+            desired_w = max(base_w, tabs_needed_w, req_w + 28)
+            desired_h = max(base_h, min(req_h + 24, max_h))
+
+            target_w = min(max_w, desired_w)
+            target_h = min(max_h, desired_h)
+
+            px = int(parent.winfo_rootx())
+            py = int(parent.winfo_rooty())
+            pw = int(parent.winfo_width())
+            ph = int(parent.winfo_height())
+
+            pos_x = max(8, min(screen_w - target_w - 8, px + (pw - target_w) // 2))
+            pos_y = max(8, min(screen_h - target_h - 48, py + (ph - target_h) // 2))
+
+            self.geometry(f"{target_w}x{target_h}+{pos_x}+{pos_y}")
+            self.minsize(min(target_w, max(820, min(tabs_needed_w, max_w))), min(target_h, 580))
+
+            if desired_w > max_w:
+                try:
+                    self.state("zoomed")
+                except tk.TclError:
+                    pass
+        except Exception:
+            self._center_on_parent(parent, 1020, 700)
+
     def _init_variables(self, state: Dict[str, Any]) -> None:
         # --- Tab 1: General & Engine ---
         self.var_profile = tk.StringVar(value=str(state.get("profile", "custom")))
@@ -139,10 +223,13 @@ class SettingsDialog(tk.Toplevel):
         self.var_fallback_proxy = tk.StringVar(value=str(state.get("fallback_proxy") or ""))
         self.var_route_api_via_proxy = tk.BooleanVar(value=bool(state.get("route_api_via_proxy", False)))
         self.var_proxy_status = tk.StringVar(value="Direct or configured proxy")
+
         # --- Tab 2: Terminal & Security ---
         term_raw = state.get("terminal")
-        term = term_raw if isinstance(term_raw, TerminalConfig) else TerminalConfig.from_dict(
-            term_raw if isinstance(term_raw, dict) else None
+        term = (
+            term_raw
+            if isinstance(term_raw, TerminalConfig)
+            else TerminalConfig.from_dict(term_raw if isinstance(term_raw, dict) else None)
         )
         self.var_term_profile = tk.StringVar(value=term.profile)
         self.var_term_trusted_ack = tk.BooleanVar(value=term.trusted_full_access_acknowledged)
@@ -151,10 +238,13 @@ class SettingsDialog(tk.Toplevel):
         self.var_term_redact = tk.BooleanVar(value=term.redact_secrets)
         self.var_term_locked_policy = tk.StringVar(value=term.locked_file_policy)
         self._initial_allowed_commands: List[str] = list(state.get("allowed_commands") or [])
+
         # --- Tab 3: Backup & Rollback ---
         bkp_raw = state.get("backup")
-        bkp = bkp_raw if isinstance(bkp_raw, BackupConfig) else BackupConfig.from_dict(
-            bkp_raw if isinstance(bkp_raw, dict) else None
+        bkp = (
+            bkp_raw
+            if isinstance(bkp_raw, BackupConfig)
+            else BackupConfig.from_dict(bkp_raw if isinstance(bkp_raw, dict) else None)
         )
         self.var_bkp_enabled = tk.BooleanVar(value=bkp.enabled)
         self.var_bkp_milestone = tk.BooleanVar(value=bkp.milestone_on_phase_end)
@@ -168,10 +258,13 @@ class SettingsDialog(tk.Toplevel):
         self.var_bkp_max_total = tk.StringVar(value="" if bkp.max_total_mb is None else str(bkp.max_total_mb))
         self.var_bkp_excludes = tk.StringVar(value=", ".join(bkp.exclude_patterns))
         self.var_bkp_path_preview = tk.StringVar(value="")
+
         # --- Tab 4: Laya Supervision ---
         laya_raw = state.get("laya")
-        laya = laya_raw if isinstance(laya_raw, LayaConfig) else LayaConfig.from_dict(
-            laya_raw if isinstance(laya_raw, dict) else None
+        laya = (
+            laya_raw
+            if isinstance(laya_raw, LayaConfig)
+            else LayaConfig.from_dict(laya_raw if isinstance(laya_raw, dict) else None)
         )
         self.var_laya_mode = tk.StringVar(value=laya.mode)
         self.var_laya_url = tk.StringVar(value=laya.base_url)
@@ -193,8 +286,53 @@ class SettingsDialog(tk.Toplevel):
         self.var_laya_eff_normal = tk.StringVar(value=emap["NORMAL"])
         self.var_laya_eff_complex = tk.StringVar(value=emap["COMPLEX"])
         self.var_laya_eff_critical = tk.StringVar(value=emap["CRITICAL"])
+
+        # --- Tab 5: MCP & State ---
+        self.mcp_tab = McpSettingsTab(
+            self,
+            state,
+            workspace_dir=self.workspace_dir,
+            mcp_manager=self.mcp_manager,
+            running_mode=self.running_mode,
+            theme_manager=self.theme,
+        )
+
+        # --- Tab 6: Multi-Agent Review ---
+        self.review_tab = ReviewSettingsTab(
+            self,
+            workspace_dir=self.workspace_dir,
+            orchestrator_dir=self.orchestrator_dir,
+            running_mode=self.running_mode,
+            theme_manager=self.theme,
+            get_proxy_config=self._get_live_proxy_config,
+            default_policy=self._default_review_policy,
+        )
+
+        # --- Tab 7: Team Hub (Phase C1) ---
+        self.team_tab = TeamHubTab(
+            self,
+            state,
+            workspace_dir=self.workspace_dir,
+            mcp_manager=self.mcp_manager,
+            get_current_mcp_config=lambda: self.mcp_tab.collect_configs()[1],
+            running_mode=self.running_mode,
+            theme_manager=self.theme,
+            team_helper_host=self._team_helper_host,
+        )
+
         self.var_save_project_file = tk.BooleanVar(value=bool(self.workspace_dir))
         self.var_save_user_defaults = tk.BooleanVar(value=False)
+
+    def _get_live_proxy_config(self) -> Any:
+        """Return a lightweight namespace with current Tab 1 proxy routing settings for live API model fetch."""
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            route_api_via_proxy=bool(self.var_route_api_via_proxy.get()),
+            primary_proxy=self.var_primary_proxy.get().strip() or None,
+            fallback_proxy=self.var_fallback_proxy.get().strip() or None,
+        )
+
     def _build_ui(self, initial_tab: int = 0) -> None:
         footer = ttk.Frame(self, padding=(12, 8, 12, 10))
         footer.pack(side="bottom", fill="x")
@@ -203,7 +341,7 @@ class SettingsDialog(tk.Toplevel):
         footer_opts.pack(side="left", fill="x", expand=True)
         chk_proj = ttk.Checkbutton(
             footer_opts,
-            text="Save to project (.orchestrator/project_settings.json)",
+            text="Save to project (project_settings.json in active State Root)",
             variable=self.var_save_project_file,
             style="Bg.TCheckbutton",
         )
@@ -212,7 +350,7 @@ class SettingsDialog(tk.Toplevel):
             chk_proj.configure(state="disabled")
         ttk.Checkbutton(
             footer_opts,
-            text="Also save Terminal, Backup & Laya policies as global User Defaults",
+            text="Also save Terminal, Backup, Laya, State, MCP & Multi-Agent Review policies as global User Defaults",
             variable=self.var_save_user_defaults,
             style="Bg.TCheckbutton",
         ).pack(anchor="w")
@@ -228,30 +366,79 @@ class SettingsDialog(tk.Toplevel):
         ttk.Button(footer_btns, text="Cancel", command=self._on_cancel).pack(side="left", padx=(0, 6))
         save_lbl = "Apply Live & Save" if self.running_mode else "Apply & Save"
         ttk.Button(footer_btns, text=save_lbl, style="Accent.TButton", command=self._on_save).pack(side="left")
+
         header = ttk.Frame(self, padding=(12, 10, 12, 4))
         header.pack(side="top", fill="x")
         title_txt = "LAPO Configuration (Live Mid-Run Hot-Reload)" if self.running_mode else "LAPO Configuration"
         ttk.Label(header, text=title_txt, style="Title.TLabel").pack(side="left")
         ws_text = f"Workspace: {self.workspace_dir}" if self.workspace_dir else "Workspace: (not selected yet)"
         ttk.Label(header, text=ws_text, style="BgMuted.TLabel").pack(side="right")
+
         self.notebook = ttk.Notebook(self)
         self.notebook.pack(fill="both", expand=True, padx=12, pady=(4, 6))
         tab_general = ttk.Frame(self.notebook, style="Panel.TFrame", padding=10)
         tab_terminal = ttk.Frame(self.notebook, style="Panel.TFrame", padding=10)
         tab_backup = ttk.Frame(self.notebook, style="Panel.TFrame", padding=10)
         tab_laya = ttk.Frame(self.notebook, style="Panel.TFrame", padding=10)
-        self.notebook.add(tab_general, text="  General & Engine  ")
-        self.notebook.add(tab_terminal, text="  Terminal & Security  ")
-        self.notebook.add(tab_backup, text="  Backup & Rollback  ")
-        self.notebook.add(tab_laya, text="  Laya Supervision  ")
-        self._build_general_tab(tab_general)
-        self._build_terminal_tab(tab_terminal)
-        self._build_backup_tab(tab_backup)
-        self._build_laya_tab(tab_laya)
+        tab_mcp = ttk.Frame(self.notebook, style="Panel.TFrame", padding=10)
+        tab_review = ttk.Frame(self.notebook, style="Panel.TFrame", padding=10)
+        tab_team = ttk.Frame(self.notebook, style="Panel.TFrame", padding=10)
+        self.notebook.add(tab_general, text=" General & Engine ")
+        self.notebook.add(tab_terminal, text=" Terminal & Security ")
+        self.notebook.add(tab_backup, text=" Backup & Rollback ")
+        self.notebook.add(tab_laya, text=" Laya Supervision ")
+        self.notebook.add(tab_mcp, text=" MCP & State ")
+        self.notebook.add(tab_review, text=" Multi-Agent Review ")
+        self.notebook.add(tab_team, text=" Team Hub ")
+
+        self._build_general_tab(self._make_scrollable_tab(tab_general))
+        self._build_terminal_tab(self._make_scrollable_tab(tab_terminal))
+        self._build_backup_tab(self._make_scrollable_tab(tab_backup))
+        self._build_laya_tab(self._make_scrollable_tab(tab_laya))
+        self.mcp_tab.build(tab_mcp)
+        self.review_tab.build(self._make_scrollable_tab(tab_review))
+        self.team_tab.build(tab_team)
+
         if self.running_mode:
             self._apply_running_mode_locks()
-        safe_idx = max(0, min(3, int(initial_tab)))
+        safe_idx = max(0, min(6, int(initial_tab)))
         self.notebook.select(safe_idx)
+
+    def _make_scrollable_tab(self, parent: ttk.Frame) -> ttk.Frame:
+        """Wrap a Settings tab in a responsive Canvas with smart nested scroll chaining."""
+        bg_color = None
+        try:
+            bg_color = self.theme.current.get("panel_bg") or ttk.Style(parent).lookup("Panel.TFrame", "background")
+        except Exception:
+            bg_color = None
+
+        canvas_kwargs: Dict[str, Any] = {"highlightthickness": 0, "bd": 0}
+        if bg_color:
+            canvas_kwargs["bg"] = bg_color
+        canvas = tk.Canvas(parent, **canvas_kwargs)
+        vbar = ttk.Scrollbar(parent, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=vbar.set)
+        vbar.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+
+        content = ttk.Frame(canvas, style="Panel.TFrame", padding=(0, 0, 6, 4))
+        win_id = canvas.create_window((0, 0), window=content, anchor="nw")
+
+        def _sync_layout(_event: object = None) -> None:
+            try:
+                cw = max(200, int(canvas.winfo_width()) - 2)
+                ch = max(100, int(canvas.winfo_height()))
+                req_h = max(ch, int(content.winfo_reqheight()))
+                canvas.itemconfigure(win_id, width=cw, height=req_h)
+                canvas.configure(scrollregion=(0, 0, cw, req_h))
+            except Exception:
+                pass
+
+        content.bind("<Configure>", _sync_layout)
+        canvas.bind("<Configure>", _sync_layout)
+        bind_smart_canvas_scroll(canvas, content, extra_roots=(vbar,))
+        return content
+
     # ------------------------------------------------------------------
     # Tab 1: General & Engine
     # ------------------------------------------------------------------
@@ -282,6 +469,7 @@ class SettingsDialog(tk.Toplevel):
         ttk.Label(r0, text="Temp:").pack(side="left")
         self.entry_temp = ttk.Entry(r0, textvariable=self.var_temperature, width=6)
         self.entry_temp.pack(side="left", padx=(4, 0))
+
         r1 = ttk.Frame(f_ctx, style="Panel.TFrame")
         r1.pack(fill="x")
         ttk.Label(r1, text="Context:").pack(side="left")
@@ -295,6 +483,7 @@ class SettingsDialog(tk.Toplevel):
         self.entry_max_gen.pack(side="left", padx=(4, 10))
         ttk.Label(r1, text="Read Timeout (s):").pack(side="left")
         ttk.Entry(r1, textvariable=self.var_read_timeout, width=7).pack(side="left", padx=(4, 0))
+
         r2 = ttk.Frame(f_ctx, style="Panel.TFrame")
         r2.pack(fill="x", pady=(6, 4))
         ttk.Label(r2, text="Reasoning Effort:").pack(side="left")
@@ -319,6 +508,7 @@ class SettingsDialog(tk.Toplevel):
             command=self._inspect_model_files_async,
         )
         self.btn_scan_model.pack(side="right")
+
         self.lbl_profile_help = ttk.Label(
             f_ctx,
             text=LAPO_PROFILE_HELP_TEXT,
@@ -327,6 +517,7 @@ class SettingsDialog(tk.Toplevel):
             justify="left",
         )
         self.lbl_profile_help.pack(anchor="w", pady=(2, 0))
+
         f_hyg = ttk.LabelFrame(parent, text=" Cache Hygiene, Watchdog & Execution Budgets ", padding=8)
         f_hyg.pack(fill="x", pady=(0, 8))
         h0 = ttk.Frame(f_hyg, style="Panel.TFrame")
@@ -335,6 +526,7 @@ class SettingsDialog(tk.Toplevel):
         ttk.Checkbutton(h0, text="Compact File Writes", variable=self.var_compact_writes).pack(side="left", padx=(0, 14))
         ttk.Checkbutton(h0, text="Inject AST Map on Compaction", variable=self.var_inject_ast_map).pack(side="left", padx=(0, 14))
         ttk.Checkbutton(h0, text="Strata Telemetry", variable=self.var_strata_telemetry).pack(side="left")
+
         h1 = ttk.Frame(f_hyg, style="Panel.TFrame")
         h1.pack(fill="x", pady=(0, 6))
         ttk.Checkbutton(h1, text="Thought Watchdog", variable=self.var_thought_watchdog).pack(side="left", padx=(0, 6))
@@ -344,6 +536,7 @@ class SettingsDialog(tk.Toplevel):
         ttk.Entry(h1, textvariable=self.var_max_compaction_chars, width=7).pack(side="left", padx=(4, 14))
         ttk.Label(h1, text="Write Compact Min:").pack(side="left")
         ttk.Entry(h1, textvariable=self.var_write_compaction_chars, width=7).pack(side="left", padx=(4, 0))
+
         h2 = ttk.Frame(f_hyg, style="Panel.TFrame")
         h2.pack(fill="x", pady=(0, 6))
         ttk.Checkbutton(h2, text="Auto-Verify (Unattended)", variable=self.var_unattended_auto_verify).pack(side="left", padx=(0, 16))
@@ -356,6 +549,7 @@ class SettingsDialog(tk.Toplevel):
             wraplength=760,
             justify="left",
         ).pack(anchor="w", pady=(0, 6))
+
         h3 = ttk.Frame(f_hyg, style="Panel.TFrame")
         h3.pack(fill="x")
         ttk.Label(h3, text="Max Turns:").pack(side="left")
@@ -368,6 +562,7 @@ class SettingsDialog(tk.Toplevel):
         ttk.Entry(h3, textvariable=self.var_max_same_file_edits, width=4).pack(side="left", padx=(4, 10))
         ttk.Label(h3, text="Read-Probe Streak:").pack(side="left")
         ttk.Entry(h3, textvariable=self.var_max_read_probe_streak, width=4).pack(side="left", padx=(4, 0))
+
         f_net = ttk.LabelFrame(parent, text=" Network & Proxy Routing ", padding=8)
         f_net.pack(fill="x")
         n0 = ttk.Frame(f_net, style="Panel.TFrame")
@@ -386,6 +581,7 @@ class SettingsDialog(tk.Toplevel):
             variable=self.var_route_api_via_proxy,
         ).pack(side="left", padx=(0, 12))
         ttk.Label(n1, textvariable=self.var_proxy_status, style="Muted.TLabel").pack(side="left", fill="x", expand=True)
+
     # ------------------------------------------------------------------
     # Tab 2: Terminal & Security
     # ------------------------------------------------------------------
@@ -434,6 +630,7 @@ class SettingsDialog(tk.Toplevel):
             variable=self.var_term_trusted_ack,
         )
         self.chk_trusted_ack.pack(anchor="w", pady=(0, 2))
+
         f_exec = ttk.LabelFrame(parent, text=" Shell, Timeouts & File Integrity ", padding=8)
         f_exec.pack(fill="x", pady=(0, 8))
         e0 = ttk.Frame(f_exec, style="Panel.TFrame")
@@ -470,13 +667,23 @@ class SettingsDialog(tk.Toplevel):
             text="Redact API keys, tokens, and secret env values from terminal logs & audit records",
             variable=self.var_term_redact,
         ).pack(side="left")
+
         f_allow = ttk.LabelFrame(parent, text=" Allowed Commands (Used in Restricted Mode, one per line) ", padding=8)
         f_allow.pack(fill="both", expand=True)
-        self.txt_allowed_commands = tk.Text(f_allow, height=5, wrap="none", font=("Consolas", 9))
+        txt_wrap = ttk.Frame(f_allow, style="Panel.TFrame")
+        txt_wrap.pack(fill="both", expand=True)
+        txt_pt = max(9, int(getattr(self.theme, "ui_font_size", 10) or 10))
+        self.txt_allowed_commands = tk.Text(txt_wrap, height=5, wrap="none", font=("Consolas", txt_pt))
+        allow_vsb = ttk.Scrollbar(txt_wrap, orient="vertical", command=self.txt_allowed_commands.yview)
+        allow_hsb = ttk.Scrollbar(txt_wrap, orient="horizontal", command=self.txt_allowed_commands.xview)
+        self.txt_allowed_commands.configure(yscrollcommand=allow_vsb.set, xscrollcommand=allow_hsb.set)
         self.theme.style_text_widget(self.txt_allowed_commands)
         if self._initial_allowed_commands:
             self.txt_allowed_commands.insert("1.0", "\n".join(self._initial_allowed_commands))
-        self.txt_allowed_commands.pack(fill="both", expand=True)
+        allow_hsb.pack(side="bottom", fill="x")
+        allow_vsb.pack(side="right", fill="y")
+        self.txt_allowed_commands.pack(side="left", fill="both", expand=True)
+
     # ------------------------------------------------------------------
     # Tab 3: Backup & Rollback
     # ------------------------------------------------------------------
@@ -520,6 +727,7 @@ class SettingsDialog(tk.Toplevel):
             width=9,
         )
         self.combo_bkp_unit.pack(side="left")
+
         f_loc = ttk.LabelFrame(parent, text=" Snapshot Storage Location ", padding=8)
         f_loc.pack(fill="x", pady=(0, 8))
         self.rb_storage_lapo = ttk.Radiobutton(
@@ -553,6 +761,7 @@ class SettingsDialog(tk.Toplevel):
         self.btn_bkp_browse = ttk.Button(c_row, text="Browse", command=self._browse_backup_dir)
         self.btn_bkp_browse.pack(side="left")
         ttk.Label(f_loc, textvariable=self.var_bkp_path_preview, style="Muted.TLabel").pack(anchor="w", pady=(2, 0))
+
         f_ret = ttk.LabelFrame(parent, text=" Retention, Disk Safety & Exclusions ", padding=8)
         f_ret.pack(fill="x", pady=(0, 8))
         r0 = ttk.Frame(f_ret, style="Panel.TFrame")
@@ -585,9 +794,7 @@ class SettingsDialog(tk.Toplevel):
                 style="Warning.TLabel",
             ).pack(anchor="w", pady=(2, 0))
         self.var_bkp_custom_dir.trace_add("write", lambda *_: self._update_backup_preview())
-    # ------------------------------------------------------------------
-    # Dynamic UI helpers
-    # ------------------------------------------------------------------
+
     # ------------------------------------------------------------------
     # Tab 4: Laya Supervision (v1.5.0)
     # ------------------------------------------------------------------
@@ -613,6 +820,7 @@ class SettingsDialog(tk.Toplevel):
         ttk.Label(r1, text="CPU Threads:").pack(side="left")
         self.entry_laya_threads = ttk.Entry(r1, textvariable=self.var_laya_threads, width=4)
         self.entry_laya_threads.pack(side="left", padx=(4, 0))
+
         r2 = ttk.Frame(f_conn, style="Panel.TFrame")
         r2.pack(fill="x", pady=(4, 0))
         self.chk_laya_auto_start = ttk.Checkbutton(
@@ -622,6 +830,7 @@ class SettingsDialog(tk.Toplevel):
         ttk.Label(r2, text="Optional X-Laya-Token:").pack(side="left")
         self.entry_laya_token = ttk.Entry(r2, textvariable=self.var_laya_token, width=22, show="*")
         self.entry_laya_token.pack(side="left", padx=(4, 0))
+
         f_paths = ttk.LabelFrame(parent, text=" Sidecar Runtime & Calibration Artifacts ", padding=8)
         f_paths.pack(fill="x", pady=(0, 8))
         path_rows = (
@@ -651,6 +860,7 @@ class SettingsDialog(tk.Toplevel):
             text="  (Fills .venv_laya, tools/laya_sidecar/server.py & cal_combined.json if found)",
             style="Muted.TLabel",
         ).pack(side="left")
+
         f_pol = ttk.LabelFrame(parent, text=" Active Supervision Policies & Effort Map ", padding=8)
         f_pol.pack(fill="x", pady=(0, 4))
         self.chk_laya_reasoning = ttk.Checkbutton(
@@ -683,6 +893,7 @@ class SettingsDialog(tk.Toplevel):
             variable=self.var_laya_skip_clean_ps_post,
         )
         self.chk_laya_skip_clean.pack(anchor="w", pady=(1, 6))
+
         r_map = ttk.Frame(f_pol, style="Panel.TFrame")
         r_map.pack(fill="x", pady=2)
         ttk.Label(r_map, text="Effort Map:").pack(side="left", padx=(0, 8))
@@ -698,22 +909,28 @@ class SettingsDialog(tk.Toplevel):
             cb = ttk.Combobox(r_map, textvariable=var, values=effort_opts, state="readonly", width=8)
             cb.pack(side="left", padx=(0, 8))
             self._laya_effort_combos.append(cb)
-        self._laya_dynamic_widgets.extend([
-            self.entry_laya_url,
-            self.entry_laya_timeout,
-            self.entry_laya_threads,
-            self.chk_laya_auto_start,
-            self.entry_laya_token,
-            self.btn_laya_autodetect,
-            self.chk_laya_ps_guard,
-            self.chk_laya_skip_clean,
-        ])
-        self._laya_active_only_widgets.extend([
-            self.chk_laya_reasoning,
-            self.chk_laya_certain,
-            self.chk_laya_block_dest,
-            *self._laya_effort_combos,
-        ])
+
+        self._laya_dynamic_widgets.extend(
+            [
+                self.entry_laya_url,
+                self.entry_laya_timeout,
+                self.entry_laya_threads,
+                self.chk_laya_auto_start,
+                self.entry_laya_token,
+                self.btn_laya_autodetect,
+                self.chk_laya_ps_guard,
+                self.chk_laya_skip_clean,
+            ]
+        )
+        self._laya_active_only_widgets.extend(
+            [
+                self.chk_laya_reasoning,
+                self.chk_laya_certain,
+                self.chk_laya_block_dest,
+                *self._laya_effort_combos,
+            ]
+        )
+
     def _browse_laya_file(self, target_var: tk.StringVar, title: str) -> None:
         if "Folder" in title or "Calibration" in title:
             chosen = filedialog.askdirectory(title=title, parent=self)
@@ -721,6 +938,7 @@ class SettingsDialog(tk.Toplevel):
             chosen = filedialog.askopenfilename(title=title, parent=self)
         if chosen:
             target_var.set(chosen)
+
     def _autodetect_laya_paths(self) -> None:
         repo_root = Path(__file__).resolve().parents[2]
         cand_py = repo_root / ".venv_laya" / "Scripts" / "python.exe"
@@ -732,6 +950,7 @@ class SettingsDialog(tk.Toplevel):
             self.var_laya_script.set(str(cand_script))
         if cand_cal.exists():
             self.var_laya_calibration.set(str(cand_cal))
+
     def _refresh_laya_state(self) -> None:
         mode = (self.var_laya_mode.get() or "disabled").strip().lower()
         enabled = mode != "disabled" and not self.running_mode
@@ -754,6 +973,7 @@ class SettingsDialog(tk.Toplevel):
                     w.configure(state="normal" if active else "disabled")
             except Exception:
                 pass
+
     def _apply_running_mode_locks(self) -> None:
         """Locks structural/context settings mid-run while keeping proxies, terminal, timeouts & backup live."""
         for w in (
@@ -775,6 +995,8 @@ class SettingsDialog(tk.Toplevel):
                 w.configure(state="disabled")
             except Exception:
                 pass
+        self.mcp_tab.apply_running_mode_locks()
+
     def _on_profile_selected(self, _event: object = None) -> None:
         key = self.var_profile.get().strip()
         prof = LAPO_EXECUTION_PROFILES.get(key)
@@ -789,6 +1011,7 @@ class SettingsDialog(tk.Toplevel):
         self.var_strip_reasoning.set(True)
         self.var_compact_writes.set(True)
         self.var_inject_ast_map.set(True)
+
     def _refresh_terminal_state(self) -> None:
         profile = self.var_term_profile.get().strip()
         is_trusted = profile == "trusted_full_access"
@@ -816,6 +1039,7 @@ class SettingsDialog(tk.Toplevel):
                     "Not an OS sandbox. Enable only for trusted workspaces."
                 ),
             )
+
     def _refresh_backup_state(self) -> None:
         enabled = bool(self.var_bkp_enabled.get())
         periodic = enabled and bool(self.var_bkp_periodic.get())
@@ -839,6 +1063,7 @@ class SettingsDialog(tk.Toplevel):
         self.entry_bkp_cap.configure(state=state_main)
         self.entry_bkp_excludes.configure(state=state_main)
         self._update_backup_preview()
+
     def _update_backup_preview(self) -> None:
         if not self.var_bkp_enabled.get():
             self.var_bkp_path_preview.set("Snapshots disabled.")
@@ -857,6 +1082,7 @@ class SettingsDialog(tk.Toplevel):
             )
         except Exception as err:
             self.var_bkp_path_preview.set(f"Path preview error: {err}")
+
     def _browse_backup_dir(self) -> None:
         if self.running_mode:
             return
@@ -864,6 +1090,7 @@ class SettingsDialog(tk.Toplevel):
         if path:
             self.var_bkp_custom_dir.set(path)
             self._update_backup_preview()
+
     def _inspect_model_files_async(self) -> None:
         """Explicit user-invoked read-only `strata scan` diagnostic (never downloads/modifies files)."""
         target = filedialog.askdirectory(
@@ -873,10 +1100,13 @@ class SettingsDialog(tk.Toplevel):
         if not target:
             return
         self.btn_scan_model.configure(state="disabled")
+
         def _worker() -> None:
             from lapo.adapters.strata_adapter import StrataAdapter
+
             cfg = RuntimeConfig(workspace_dir=self.workspace_dir or Path.cwd())
             res = StrataAdapter(cfg).scan_model_files(target)
+
             def _show() -> None:
                 if not self.winfo_exists():
                     return
@@ -892,8 +1122,11 @@ class SettingsDialog(tk.Toplevel):
                 if res.get("optional"):
                     lines.append("Optional: " + ", ".join(res["optional"][:12]))
                 messagebox.showinfo("Strata Model File Scan (Read-Only)", "\n".join(lines), parent=self)
+
             self.after(0, _show)
+
         threading.Thread(target=_worker, daemon=True).start()
+
     def _test_proxies_async(self) -> None:
         p1 = normalize_proxy_url(self.var_primary_proxy.get())
         p2 = normalize_proxy_url(self.var_fallback_proxy.get())
@@ -902,6 +1135,7 @@ class SettingsDialog(tk.Toplevel):
             return
         self.btn_test_proxy.configure(state="disabled")
         self.var_proxy_status.set("Testing proxies...")
+
         def _worker() -> None:
             parts: List[str] = []
             if p1:
@@ -909,13 +1143,17 @@ class SettingsDialog(tk.Toplevel):
             if p2:
                 parts.append(f"P2 {'OK' if probe_proxy_tcp(p2, timeout=1.5) else 'FAIL'}")
             summary = " | ".join(parts)
+
             def _apply() -> None:
                 if not self.winfo_exists():
                     return
                 self.btn_test_proxy.configure(state="normal")
                 self.var_proxy_status.set(summary)
+
             self.after(0, _apply)
+
         threading.Thread(target=_worker, name="LAPO-SettingsProxyTest", daemon=True).start()
+
     def _reset_current_tab(self) -> None:
         if self.running_mode:
             return
@@ -991,6 +1229,13 @@ class SettingsDialog(tk.Toplevel):
             self.var_laya_eff_complex.set(DEFAULT_EFFORT_MAP["COMPLEX"])
             self.var_laya_eff_critical.set(DEFAULT_EFFORT_MAP["CRITICAL"])
             self._refresh_laya_state()
+        elif idx == 4:
+            self.mcp_tab.reset_defaults()
+        elif idx == 5:
+            self.review_tab.reset_defaults()
+        elif idx == 6:
+            self.team_tab.reset_defaults()
+
     def _collect_and_validate(self) -> Dict[str, Any]:
         pct_raw = float(self.var_compaction_pct.get().strip())
         pct_ratio = pct_raw / 100.0 if pct_raw > 1.0 else pct_raw
@@ -1002,6 +1247,7 @@ class SettingsDialog(tk.Toplevel):
         same_edits = int(same_edits_raw) if same_edits_raw else 0
         probe_streak_raw = self.var_max_read_probe_streak.get().strip()
         probe_streak = int(probe_streak_raw) if probe_streak_raw else 0
+
         terminal_cfg = TerminalConfig(
             profile=self.var_term_profile.get().strip(),
             trusted_full_access_acknowledged=bool(self.var_term_trusted_ack.get()),
@@ -1055,6 +1301,9 @@ class SettingsDialog(tk.Toplevel):
                 "CRITICAL": self.var_laya_eff_critical.get().strip(),
             },
         )
+        state_cfg, mcp_cfg = self.mcp_tab.collect_configs()
+        mcp_cfg = self.team_tab.apply_to_mcp_config(mcp_cfg)
+
         validated = RuntimeConfig(
             workspace_dir=self.workspace_dir or Path.cwd(),
             context_setting=self.var_context.get().strip() or "auto",
@@ -1092,6 +1341,8 @@ class SettingsDialog(tk.Toplevel):
             terminal=terminal_cfg,
             backup=backup_cfg,
             laya=laya_cfg,
+            state_storage=state_cfg,
+            mcp=mcp_cfg,
         )
         return {
             "profile": self.var_profile.get().strip() or "custom",
@@ -1130,16 +1381,36 @@ class SettingsDialog(tk.Toplevel):
             "terminal": validated.terminal,
             "backup": validated.backup,
             "laya": validated.laya,
+            "state_storage": validated.state_storage,
+            "mcp": validated.mcp,
             "save_project_file": bool(self.var_save_project_file.get()),
             "save_user_defaults": bool(self.var_save_user_defaults.get()),
         }
+
     def _on_save(self) -> None:
         try:
-            self.result = self._collect_and_validate()
+            collected = self._collect_and_validate()
+            # Keep review_policy.json aligned if user changed State Storage in Tab 5
+            if self.workspace_dir is not None and self.workspace_dir.is_dir():
+                try:
+                    resolved_orch = RuntimeConfig(
+                        workspace_dir=self.workspace_dir,
+                        state_storage=collected["state_storage"],
+                    ).orchestrator_dir
+                    self.review_tab.orchestrator_dir = resolved_orch
+                    self.review_tab.policy_path = resolved_orch / "review_policy.json"
+                except Exception:
+                    pass
+            if not self.review_tab.validate_and_save():
+                return
+            if isinstance(self.review_tab.last_saved_policy, dict):
+                collected["multi_agent_review"] = dict(self.review_tab.last_saved_policy)
+            self.result = collected
         except Exception as err:
             messagebox.showerror("Invalid Settings", str(err), parent=self)
             return
         self.destroy()
+
     def _on_cancel(self) -> None:
         self.result = None
         self.destroy()

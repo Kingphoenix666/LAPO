@@ -1,0 +1,218 @@
+{
+  "name": "lapo-vscode",
+  "displayName": "LAPO — Local AI Project Orchestrator",
+  "description": "Thin VS Code client for LAPO Python Core (MCP Contract 1.0/1.1): Phase Plan, SHA-256 File Locks, Review Board, Native Revision Diffs, SSE Activity Feed, and Authorized Controls.",
+  "version": "1.6.0",
+  "publisher": "lapo-local",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other",
+    "Programming Languages",
+    "SCM Providers"
+  ],
+  "keywords": [
+    "lapo",
+    "mcp",
+    "orchestrator",
+    "local-ai",
+    "code-review"
+  ],
+  "activationEvents": [
+    "onView:lapo.phasesView",
+    "onView:lapo.locksView",
+    "onView:lapo.reviewView",
+    "onView:lapo.controlView",
+    "onCommand:lapo.connect"
+  ],
+  "main": "./dist/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "In untrusted workspaces, LAPO operates in read-only inspection mode. Checks, approvals, live requests, and execution controls are disabled."
+    }
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "lapo",
+          "title": "LAPO Orchestrator",
+          "icon": "media/lapo-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "lapo": [
+        {
+          "type": "webview",
+          "id": "lapo.controlView",
+          "name": "Activity & Controls"
+        },
+        {
+          "id": "lapo.phasesView",
+          "name": "Phase Plan"
+        },
+        {
+          "id": "lapo.locksView",
+          "name": "File Locks & Repair Queue"
+        },
+        {
+          "id": "lapo.reviewView",
+          "name": "Multi-Agent Review"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "lapo.connect",
+        "title": "LAPO: Connect to Server",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "lapo.disconnect",
+        "title": "LAPO: Disconnect",
+        "icon": "$(debug-disconnect)"
+      },
+      {
+        "command": "lapo.refresh",
+        "title": "LAPO: Refresh Workspace State",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "lapo.setToken",
+        "title": "LAPO: Set Bearer Token (SecretStorage)",
+        "icon": "$(key)"
+      },
+      {
+        "command": "lapo.clearToken",
+        "title": "LAPO: Clear Stored Bearer Token",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "lapo.selectWorkspace",
+        "title": "LAPO: Select Registered Workspace",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "lapo.runChecks",
+        "title": "LAPO: Run Active Phase Checks",
+        "icon": "$(beaker)"
+      },
+      {
+        "command": "lapo.submitLiveRequest",
+        "title": "LAPO: Submit Live Request",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "lapo.openRevisionDiff",
+        "title": "LAPO: Open Revision Diff",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "lapo.approvePhaseGate",
+        "title": "LAPO: Approve Phase Review Gate",
+        "icon": "$(check)"
+      },
+      {
+        "command": "lapo.openSettings",
+        "title": "LAPO: Open Extension Settings",
+        "icon": "$(gear)"
+      },
+      {
+        "command": "lapo.pairTeamHost",
+        "title": "LAPO: Pair with TeamHub Host (Invite URI)",
+        "icon": "$(shield)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "lapo.openSettings",
+          "when": "view == lapo.controlView || view == lapo.phasesView",
+          "group": "navigation@9"
+        },
+        {
+          "command": "lapo.connect",
+          "when": "view == lapo.phasesView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "lapo.refresh",
+          "when": "view == lapo.phasesView || view == lapo.locksView || view == lapo.reviewView",
+          "group": "navigation@2"
+        },
+        {
+          "command": "lapo.runChecks",
+          "when": "view == lapo.phasesView",
+          "group": "navigation@3"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "LAPO Orchestrator",
+      "properties": {
+        "lapo.serverScheme": {
+          "type": "string",
+          "enum": ["http", "https"],
+          "default": "http",
+          "description": "Transport scheme for the LAPO MCP server (use https for remote hosts)."
+        },
+        "lapo.serverHost": {
+          "type": "string",
+          "default": "127.0.0.1",
+          "description": "Hostname or IP address of the running LAPO MCP HTTP server."
+        },
+        "lapo.serverPort": {
+          "type": "number",
+          "default": 8765,
+          "minimum": 1,
+          "maximum": 65535,
+          "description": "TCP port of the running LAPO MCP HTTP server."
+        },
+        "lapo.mcpPath": {
+          "type": "string",
+          "default": "/mcp",
+          "description": "Streamable HTTP MCP endpoint path on the LAPO server."
+        },
+        "lapo.tlsCertSha256": {
+          "type": "string",
+          "default": "",
+          "description": "Optional 64-hex SHA-256 certificate fingerprint pin for TeamHub Auto-TLS 1.3 hosts (populated automatically by LAPO: Pair with TeamHub Host)."
+        },
+        "lapo.workspaceAlias": {
+          "type": "string",
+          "default": "",
+          "description": "Optional LAPO registered workspace alias (leave empty to use the server's default workspace)."
+        },
+        "lapo.enableSseStream": {
+          "type": "boolean",
+          "default": true,
+          "description": "Subscribe to live /events SSE activity stream when supported by the LAPO server (Contract 1.1)."
+        },
+        "lapo.requestTimeoutMs": {
+          "type": "number",
+          "default": 15000,
+          "minimum": 2000,
+          "maximum": 120000,
+          "description": "HTTP timeout in milliseconds for MCP requests."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node esbuild.config.mjs",
+    "compile:test": "tsc -p tsconfig.test.json",
+    "test": "npm run compile:test && node --test out-test/test/unit/*.test.js",
+    "package": "npm run build && vsce package"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/vscode": "^1.90.0",
+    "esbuild": "^0.24.2",
+    "typescript": "^5.7.2"
+  }
+}

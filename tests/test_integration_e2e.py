@@ -244,8 +244,8 @@ class TestEndToEndIntegration(unittest.TestCase):
             self.assertNotIn("BROKEN", calc_text)
             self.assertTrue((self.ws / "main.py").is_file())
 
-            # Verify live request was consumed and archived inside .orchestrator/requests/
-            req_dir = self.ws / ".orchestrator" / "requests"
+            # Verify live request was consumed and archived inside state requests audit dir
+            req_dir = cfg.requests_audit_dir
             self.assertFalse((self.ws / "user_request.json").exists())
             self.assertFalse((req_dir / "user_request.json").exists())
             self.assertEqual(len(list(self.ws.glob("readed_user_request_*.json"))), 0)

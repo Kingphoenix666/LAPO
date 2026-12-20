@@ -23,7 +23,7 @@ from lapo.supervision.models import (
 from lapo.supervision.supervisor import LayaSupervisor, _extract_task_excerpt
 class TestV150ReleaseReadiness(unittest.TestCase):
     def test_version_is_150(self) -> None:
-        self.assertEqual(lapo.__version__, "1.5.1")
+        self.assertEqual(lapo.__version__, "1.6.0")
     def test_extract_task_excerpt_focuses_on_phase_task_after_long_header(self) -> None:
         shared_header = "### PROJECT GOAL\n" + ("Shared architecture boilerplate. " * 90)
         prompt = (
@@ -188,7 +188,7 @@ class TestV150ReleaseReadiness(unittest.TestCase):
             with tempfile.TemporaryDirectory() as td:
                 state = default_project_settings_state(UserSettings())
                 dlg = SettingsDialog(root, _StubTheme(), state, workspace_dir=Path(td), initial_tab=3)
-                self.assertEqual(dlg.notebook.index("end"), 4)
+                self.assertEqual(dlg.notebook.index("end"), 7)
                 dlg.var_laya_mode.set("active")
                 dlg.var_laya_apply_reasoning.set(True)
                 dlg.var_laya_allow_certain_review.set(True)

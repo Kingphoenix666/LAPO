@@ -9,6 +9,7 @@ Resilient Strata / OpenAI-compatible HTTP & SSE adapter with:
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -17,7 +18,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import quote, urlparse
 
 import requests
@@ -350,6 +351,230 @@ class StrataAdapter:
             "endpoint": endpoint,
             "checked_at": datetime.now(timezone.utc).isoformat(),
         }
+
+    @staticmethod
+    def _parse_prometheus_labels(raw: str) -> Dict[str, str]:
+        """Retain only bounded, non-sensitive labels needed to distinguish runtime series."""
+        labels: Dict[str, str] = {}
+        index = 0
+        length = len(raw)
+        allowed_states = {
+            "idle", "running", "waiting", "processing", "busy", "queued", "prefill", "decode"
+        }
+        while index < length:
+            while index < length and (raw[index].isspace() or raw[index] == ","):
+                index += 1
+            if index >= length:
+                break
+            key_start = index
+            while index < length and (raw[index].isalnum() or raw[index] == "_"):
+                index += 1
+            key = raw[key_start:index]
+            while index < length and raw[index].isspace():
+                index += 1
+            if not key or index >= length or raw[index] != "=":
+                break
+            index += 1
+            while index < length and raw[index].isspace():
+                index += 1
+            if index >= length or raw[index] != '"':
+                break
+            value_start = index
+            index += 1
+            escaped = False
+            while index < length:
+                char = raw[index]
+                index += 1
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    break
+            else:
+                break
+            try:
+                value = json.loads(raw[value_start:index])
+            except (TypeError, ValueError):
+                value = None
+            if isinstance(value, str):
+                if key == "gpu" and re.fullmatch(r"\d{1,3}", value):
+                    gpu_index = int(value)
+                    if 0 <= gpu_index <= 255:
+                        labels["gpu"] = str(gpu_index)
+                elif key == "state" and value.lower() in allowed_states:
+                    labels["state"] = value.lower()
+            while index < length and raw[index].isspace():
+                index += 1
+            if index < length and raw[index] == ",":
+                index += 1
+        return labels
+
+    @staticmethod
+    def _parse_prometheus_metrics(text: str) -> Optional[Dict[str, Any]]:
+        """Parse bounded Prometheus samples, preserving only safe GPU/state label dimensions."""
+        samples: Dict[str, List[float]] = {}
+        labelled_samples: Dict[str, List[Dict[str, Any]]] = {}
+        metric_name_re = re.compile(r"^[a-zA-Z_:][a-zA-Z0-9_:]*$")
+        value_re = re.compile(
+            r"^([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?|[-+]?Inf|NaN)$"
+        )
+        timestamp_re = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$")
+        for line in (text or "").splitlines()[:20000]:
+            cleaned = line.strip()
+            if not cleaned or cleaned.startswith("#"):
+                continue
+
+            # Find the sample/value boundary without splitting spaces or braces inside
+            # quoted label values (e.g. desc="GPU {0}, high memory").
+            index = 0
+            while index < len(cleaned) and not cleaned[index].isspace() and cleaned[index] != "{":
+                index += 1
+            if index < len(cleaned) and cleaned[index] == "{":
+                index += 1
+                in_quotes = False
+                escaped = False
+                while index < len(cleaned):
+                    char = cleaned[index]
+                    index += 1
+                    if in_quotes:
+                        if escaped:
+                            escaped = False
+                        elif char == "\\":
+                            escaped = True
+                        elif char == '"':
+                            in_quotes = False
+                    elif char == '"':
+                        in_quotes = True
+                    elif char == "}":
+                        break
+                else:
+                    continue
+                if in_quotes:
+                    continue
+            metric_token = cleaned[:index]
+            sample_parts = cleaned[index:].split()
+            if len(sample_parts) not in (1, 2):
+                continue
+            if metric_token.endswith("}"):
+                metric_name = metric_token.split("{", 1)[0]
+                labels_blob = metric_token[metric_token.find("{") + 1:-1]
+            else:
+                metric_name = metric_token
+                labels_blob = ""
+            if not metric_name_re.fullmatch(metric_name) or value_re.fullmatch(sample_parts[0]) is None:
+                continue
+            # OpenMetrics timestamps may be integer or floating-point seconds.
+            if len(sample_parts) == 2 and timestamp_re.fullmatch(sample_parts[1]) is None:
+                continue
+            if metric_name not in samples and len(samples) >= 500:
+                continue
+            try:
+                value = float(sample_parts[0])
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not math.isfinite(value):
+                continue
+            bucket = samples.setdefault(metric_name, [])
+            if len(bucket) >= 32:
+                continue
+            bucket.append(value)
+            if labels_blob:
+                safe_labels = StrataAdapter._parse_prometheus_labels(labels_blob)
+                if safe_labels:
+                    series = labelled_samples.setdefault(metric_name, [])
+                    if len(series) < 32:
+                        series.append({"labels": safe_labels, "value": value})
+        if not samples:
+            return None
+        values: Dict[str, Any] = {
+            name: items[0] if len(items) == 1 else items
+            for name, items in samples.items()
+        }
+        parsed: Dict[str, Any] = {"_format": "prometheus", "prometheus_metrics": values}
+        if labelled_samples:
+            parsed["prometheus_series"] = labelled_samples
+        return parsed
+
+    def _safe_get_prometheus(self, url: str, timeout: float = 6.0) -> Optional[Dict[str, Any]]:
+        """Fetch only Prometheus text; HTML and arbitrary text are never parsed as telemetry."""
+        endpoint = urlparse(url).path or "/"
+        self._last_http_prometheus_diag = None
+        try:
+            headers = {
+                **self._headers,
+                "Accept": "text/plain; version=0.0.4, application/openmetrics-text",
+            }
+            response = requests.get(
+                url,
+                headers=headers,
+                proxies=self._proxies,
+                timeout=timeout,
+            )
+            status_code = int(getattr(response, "status_code", 0) or 0)
+            response_headers = getattr(response, "headers", None) or {}
+            raw_ct = (
+                response_headers.get("Content-Type") or response_headers.get("content-type")
+                if hasattr(response_headers, "get") else None
+            )
+            media_type = self._normalize_media_type(raw_ct)
+            raw_body = getattr(response, "content", b"") or b""
+            body = raw_body.decode("utf-8", errors="replace") if isinstance(raw_body, bytes) else str(raw_body)
+            if self._looks_like_html(media_type, body[:256]):
+                self._last_http_prometheus_diag = self._make_fetch_diag(
+                    status="unavailable",
+                    reason="html_proxy_response",
+                    content_type=media_type or "text/html",
+                    http_status=status_code or None,
+                    endpoint=endpoint,
+                )
+                return None
+            if status_code != 200:
+                reason = f"http_{status_code}_unsupported" if status_code in (404, 405, 501) else (
+                    f"http_{status_code}" if status_code else "http_error"
+                )
+                self._last_http_prometheus_diag = self._make_fetch_diag(
+                    status="unavailable",
+                    reason=reason,
+                    content_type=media_type,
+                    http_status=status_code or None,
+                    endpoint=endpoint,
+                )
+                return None
+            parsed = self._parse_prometheus_metrics(body)
+            if parsed is None:
+                self._last_http_prometheus_diag = self._make_fetch_diag(
+                    status="unavailable",
+                    reason="invalid_prometheus_response",
+                    content_type=media_type,
+                    http_status=200,
+                    endpoint=endpoint,
+                )
+                return None
+            diag = self._make_fetch_diag(
+                status="available",
+                reason="ok_prometheus",
+                content_type=media_type or "text/plain",
+                http_status=200,
+                endpoint=endpoint,
+            )
+            diag["format"] = "prometheus"
+            self._last_http_prometheus_diag = diag
+            return parsed
+        except requests.Timeout:
+            self._last_http_prometheus_diag = self._make_fetch_diag(
+                status="unavailable", reason="timeout", content_type=None, http_status=None, endpoint=endpoint
+            )
+        except requests.RequestException:
+            self._last_http_prometheus_diag = self._make_fetch_diag(
+                status="unavailable", reason="connection_error", content_type=None, http_status=None, endpoint=endpoint
+            )
+        except Exception:
+            self._last_http_prometheus_diag = self._make_fetch_diag(
+                status="unavailable", reason="fetch_error", content_type=None, http_status=None, endpoint=endpoint
+            )
+        return None
+
     def _safe_get_json(self, url: str, timeout: float = 8.0) -> Optional[Any]:
         endpoint = urlparse(url).path or "/"
         self._last_http_json_diag = None
@@ -950,6 +1175,7 @@ class StrataAdapter:
         )
         metadata["models_endpoint_status"] = models_ep_status
         engine_version: Optional[str] = None
+        engine_version_source: Optional[str] = None
         status_obj: Optional[Dict[str, Any]] = None
         non_strata_api = api_ok and self._api_models_look_non_strata(api_map)
         if allow_local_probes and not non_strata_api:
@@ -991,8 +1217,14 @@ class StrataAdapter:
                     reachable = True
                     status_obj = st
                     metadata["status"] = st
-                    if st.get("engine"):
-                        engine_version = str(st["engine"])
+                    status_engine = st.get("engine")
+                    if (
+                        isinstance(status_engine, str)
+                        and status_engine.strip()
+                        and re.search(r"\d+(?:\.\d+){1,3}", status_engine)
+                    ):
+                        engine_version = status_engine.strip()[:96]
+                        engine_version_source = "server_metadata.engine"
                     if detected_ctx is None:
                         for ctx_key in ("cache_max_tokens", "context", "max_context", "n_ctx"):
                             raw_c = st.get(ctx_key)
@@ -1052,6 +1284,7 @@ class StrataAdapter:
             "app": cli_versions.get("app"),
             "control": cli_versions.get("control"),
             "engine": engine_version,
+            "engine_version_source": engine_version_source,
             "service": str(status_obj.get("service")) if isinstance(status_obj, dict) and status_obj.get("service") else None,
         }
         if isinstance(status_obj, dict):
@@ -1110,6 +1343,20 @@ class StrataAdapter:
                         if q4_eng.get("backend"):
                             local_model_cfg["backend"] = str(q4_eng["backend"])
                 metadata["strata_local_model_config"] = dict(local_model_cfg)
+        if engine_version is None:
+            extracted_version = self._extract_engine_version_with_source(
+                (
+                    ("v1_models_metadata", exact_model_obj),
+                    ("model_props", metadata.get("model_props") if isinstance(metadata.get("model_props"), dict) else None),
+                    ("vision_props", props_for_vision),
+                    ("server_metadata", status_obj),
+                    ("strata_metrics", raw_metrics),
+                )
+            )
+            if extracted_version is not None:
+                engine_version, engine_version_source = extracted_version
+                component_versions["engine"] = engine_version
+                component_versions["engine_version_source"] = engine_version_source
         installed_map = self._query_strata_cli_installed_models() if (cli_bin and not api_ok and models_ep_status != "unsupported") else {}
         installed_model_obj = installed_map.get(configured_model) if configured_model else None
         caps, api_ready, api_unavailable_reason = inspect_runtime_capabilities(
@@ -1131,7 +1378,15 @@ class StrataAdapter:
             models_endpoint_status=models_ep_status,
         )
         self.capabilities = caps
+        if caps.engine_family and caps.engine_family != "unknown":
+            component_versions.setdefault("engine_family", caps.engine_family)
+            family_source = (caps.capability_sources or {}).get("engine_family")
+            if family_source:
+                component_versions.setdefault("engine_family_source", family_source)
+        if engine_version:
+            component_versions["engine"] = engine_version
         metadata["runtime_capabilities"] = caps.to_dict()
+        metadata["component_versions"] = dict(component_versions)
         metadata["provider_category"] = classify_provider_category(self.config.api_base_url, caps.provider)
         metadata["api_ready"] = api_ready
         if api_unavailable_reason:
@@ -1209,6 +1464,99 @@ class StrataAdapter:
                 return self._classify_engine_state(st, reachable=True)
         return ENGINE_REQUEST_FAILED, "Status endpoint unreachable"
 
+    @staticmethod
+    def _extract_engine_version_with_source(
+        named_sources: Sequence[Tuple[str, Optional[Dict[str, Any]]]],
+    ) -> Optional[Tuple[str, str]]:
+        """Return an explicit engine version/build and the exact metadata path it came from."""
+        for source_name, source in named_sources:
+            if not isinstance(source, dict):
+                continue
+            candidates: List[Tuple[str, Dict[str, Any], Tuple[str, ...]]] = [
+                (source_name, source, ("engine_version", "engine_build"))
+            ]
+            for nested_key in ("meta", "metadata", "engine", "runtime"):
+                nested = source.get(nested_key)
+                if not isinstance(nested, dict):
+                    continue
+                keys = (
+                    ("engine_version", "engine_build", "version", "build")
+                    if nested_key in ("engine", "runtime")
+                    else ("engine_version", "engine_build")
+                )
+                candidates.append((f"{source_name}.{nested_key}", nested, keys))
+            for path, candidate, version_keys in candidates:
+                for key in version_keys:
+                    value = candidate.get(key)
+                    if isinstance(value, bool):
+                        continue
+                    if isinstance(value, (str, int, float)):
+                        clean = str(value).strip()
+                        if clean and len(clean) <= 96:
+                            return clean, f"{path}.{key}"
+        return None
+
+    @staticmethod
+    def _extract_engine_version_from_metadata(*sources: Optional[Dict[str, Any]]) -> Optional[str]:
+        """Backward-compatible value-only wrapper for explicit engine metadata extraction."""
+        named = tuple((f"metadata_{index}", source) for index, source in enumerate(sources))
+        result = StrataAdapter._extract_engine_version_with_source(named)
+        return result[0] if result is not None else None
+
+    def _fetch_strata_native_instance_metrics(self) -> Optional[Dict[str, Any]]:
+        """Fallback for Strata Desktop proxies: extract active engine metrics from `/api/native`."""
+        native_url = f"{self.config.server_url}/api/native"
+        native_data = self._safe_get_json(native_url, timeout=6.0)
+        if not isinstance(native_data, dict):
+            return None
+        instances = native_data.get("instances")
+        if not isinstance(instances, list) or not instances:
+            return None
+
+        target_model = str(getattr(self.config, "model_name", "") or "").strip().lower()
+        default_id = str(native_data.get("defaultId") or "").strip()
+        selected: Optional[Dict[str, Any]] = None
+
+        if target_model:
+            for inst in instances:
+                if not isinstance(inst, dict) or not isinstance(inst.get("metrics"), dict):
+                    continue
+                candidates = [
+                    str(inst.get("apiModelId") or "").strip().lower(),
+                    str(inst.get("model") or "").strip().lower(),
+                ]
+                aliases = inst.get("aliases")
+                if isinstance(aliases, list):
+                    candidates.extend(str(a or "").strip().lower() for a in aliases)
+                if target_model in candidates:
+                    selected = inst
+                    break
+
+        if selected is None and default_id:
+            for inst in instances:
+                if (
+                    isinstance(inst, dict)
+                    and str(inst.get("id") or "").strip() == default_id
+                    and isinstance(inst.get("metrics"), dict)
+                ):
+                    selected = inst
+                    break
+
+        if selected is None:
+            valid_instances = [
+                inst for inst in instances
+                if isinstance(inst, dict) and isinstance(inst.get("metrics"), dict)
+            ]
+            if len(valid_instances) == 1:
+                selected = valid_instances[0]
+
+        if not isinstance(selected, dict):
+            return None
+        metrics = selected.get("metrics")
+        if not isinstance(metrics, dict) or not metrics:
+            return None
+        return dict(metrics)
+
     def fetch_strata_metrics(self) -> Optional[Dict[str, Any]]:
         if not getattr(self.config, "strata_telemetry_enabled", True):
             self.last_metrics_fetch_diagnostic = self._make_fetch_diag(
@@ -1233,39 +1581,94 @@ class StrataAdapter:
                 endpoint="/metrics",
             )
             return None
+        metrics_url = f"{self.config.server_url}/metrics"
         self._last_http_json_diag = None
-        data = self._safe_get_json(f"{self.config.server_url}/metrics", timeout=6.0)
-        diag = getattr(self, "_last_http_json_diag", None)
+        data = self._safe_get_json(metrics_url, timeout=6.0)
+        primary_diag = getattr(self, "_last_http_json_diag", None)
         if isinstance(data, dict):
-            if isinstance(diag, dict):
-                self.last_metrics_fetch_diagnostic = {**diag, "endpoint": "/metrics"}
-            else:
-                self.last_metrics_fetch_diagnostic = self._make_fetch_diag(
+            self.last_metrics_fetch_diagnostic = (
+                {**primary_diag, "endpoint": "/metrics"}
+                if isinstance(primary_diag, dict)
+                else self._make_fetch_diag(
                     status="available",
                     reason="ok",
                     content_type="application/json",
                     http_status=200,
                     endpoint="/metrics",
                 )
+            )
             return data
-        if data is not None:
+
+        # A timed-out or unreachable server cannot serve a useful fallback either.
+        # Avoid turning one failed six-second probe into three serial network waits.
+        primary_reason = str((primary_diag or {}).get("reason") or "") if isinstance(primary_diag, dict) else ""
+        if primary_reason in {"timeout", "connection_error"}:
+            self.last_metrics_fetch_diagnostic = {**primary_diag, "endpoint": "/metrics"}
+            return None
+
+        # Strata documents Prometheus text on /metrics (Accept: text/plain) and
+        # on /metrics/prometheus. Probe only these documented alternatives.
+        for prometheus_url in (
+            metrics_url,
+            f"{self.config.server_url}/metrics/prometheus",
+        ):
+            parsed = self._safe_get_prometheus(prometheus_url, timeout=6.0)
+            prom_diag = getattr(self, "_last_http_prometheus_diag", None)
+            if isinstance(parsed, dict):
+                self.last_metrics_fetch_diagnostic = (
+                    dict(prom_diag) if isinstance(prom_diag, dict) else self._make_fetch_diag(
+                        status="available",
+                        reason="ok_prometheus",
+                        content_type="text/plain",
+                        http_status=200,
+                        endpoint=urlparse(prometheus_url).path,
+                    )
+                )
+                self.last_metrics_fetch_diagnostic["format"] = "prometheus"
+                return parsed
+
+        # Strata Desktop proxies /metrics to its SPA HTML, while exposing the active
+        # engine instance's canonical metrics JSON under /api/native -> instances[i].metrics.
+        native_metrics = self._fetch_strata_native_instance_metrics()
+        if isinstance(native_metrics, dict):
+            self.last_metrics_fetch_diagnostic = self._make_fetch_diag(
+                status="available",
+                reason="ok_native_instance",
+                content_type="application/json",
+                http_status=200,
+                endpoint="/api/native",
+            )
+            return native_metrics
+
+        # Preserve the original /metrics diagnosis (especially html_proxy_response)
+        # when documented fallbacks are unavailable; retain only bounded diagnostics.
+        if isinstance(primary_diag, dict):
+            self.last_metrics_fetch_diagnostic = {
+                **primary_diag,
+                "endpoint": "/metrics",
+                "fallback_probes": ["/metrics (Accept: text/plain)", "/metrics/prometheus"],
+                "fallback_status": str(
+                    (getattr(self, "_last_http_prometheus_diag", None) or {}).get("reason") or "unavailable"
+                ),
+            }
+        elif data is not None:
             self.last_metrics_fetch_diagnostic = self._make_fetch_diag(
                 status="unavailable",
                 reason="invalid_json",
-                content_type=diag.get("content_type") if isinstance(diag, dict) else None,
-                http_status=diag.get("http_status") if isinstance(diag, dict) else None,
+                content_type=None,
+                http_status=200,
                 endpoint="/metrics",
             )
-            return None
-        if isinstance(diag, dict):
-            self.last_metrics_fetch_diagnostic = {**diag, "endpoint": "/metrics"}
         else:
-            self.last_metrics_fetch_diagnostic = self._make_fetch_diag(
-                status="unavailable",
-                reason="unavailable",
-                content_type=None,
-                http_status=None,
-                endpoint="/metrics",
+            fallback_diag = getattr(self, "_last_http_prometheus_diag", None)
+            self.last_metrics_fetch_diagnostic = (
+                dict(fallback_diag) if isinstance(fallback_diag, dict) else self._make_fetch_diag(
+                    status="unavailable",
+                    reason="unavailable",
+                    content_type=None,
+                    http_status=None,
+                    endpoint="/metrics",
+                )
             )
         return None
     def fetch_normalized_metrics(self) -> Optional[Dict[str, Any]]:

@@ -450,22 +450,8 @@ class UsageLedger:
         end_live = (end_norm.get("live") or {}) if isinstance(end_norm, dict) else {}
         end_req = (end_norm.get("request_summary") or {}) if isinstance(end_norm, dict) else {}
         end_res = (end_norm.get("residency_summary") or {}) if isinstance(end_norm, dict) else {}
-        epoch_reset = False
-        can_delta = bool(start_t and end_t)
-        if can_delta:
-            s_since = start_t.get("since")
-            e_since = end_t.get("since")
-            if s_since is not None and e_since is not None and s_since != e_since:
-                epoch_reset = True
-            for ck in ("requests", "prompt_tokens", "prompt_tokens_reused", "output_tokens", "decode_ms", "drafts_offered", "drafts_accepted", "file_read_mb"):
-                sv = start_t.get(ck)
-                ev = end_t.get(ck)
-                if sv is not None and ev is not None and not isinstance(sv, bool) and not isinstance(ev, bool):
-                    if float(ev) < float(sv):
-                        epoch_reset = True
-                        break
-        if epoch_reset:
-            can_delta = False
+        epoch_status, can_delta = self._evaluate_counter_epoch(start_t, end_t)
+        epoch_reset = epoch_status == "reset"
         def _delta_int(key: str) -> Optional[int]:
             if not can_delta:
                 return None
@@ -543,6 +529,7 @@ class UsageLedger:
             "gpu_util_sample_pct": round(gpu_util_sample, 2) if gpu_util_sample is not None else None,
             "ram_sample_bytes": ram_sample,
             "file_read_mb_delta": d_file_mb,
+            "epoch_status": epoch_status,
             "epoch_reset": epoch_reset,
             "telemetry_status": tel_status,
         }
@@ -551,6 +538,51 @@ class UsageLedger:
             entries.append(entry)
         self.save()
         return entry
+
+    @staticmethod
+    def _evaluate_counter_epoch(
+        start_t: Dict[str, Any],
+        end_t: Dict[str, Any],
+    ) -> Tuple[str, bool]:
+        """Canonical epoch/delta policy shared identically by phase and session telemetry."""
+        if not start_t or not end_t:
+            return "unknown", False
+        s_since = start_t.get("since")
+        e_since = end_t.get("since")
+        if s_since is None or e_since is None:
+            return "unknown", False
+        if s_since != e_since:
+            return "reset", False
+        for ck in (
+            "requests",
+            "prompt_tokens",
+            "prompt_tokens_reused",
+            "output_tokens",
+            "prompt_ms",
+            "decode_ms",
+            "drafts_offered",
+            "drafts_accepted",
+            "file_read_mb",
+            "ram_blobs",
+            "file_blobs",
+        ):
+            sv = start_t.get(ck)
+            ev = end_t.get(ck)
+            if (
+                sv is not None
+                and ev is not None
+                and not isinstance(sv, bool)
+                and not isinstance(ev, bool)
+            ):
+                try:
+                    s_num = float(sv)
+                    e_num = float(ev)
+                    if math.isfinite(s_num) and math.isfinite(e_num) and e_num < s_num:
+                        return "reset", False
+                except (TypeError, ValueError):
+                    pass
+        return "matched", True
+
     def record_strata_metrics_end(
         self,
         strata_metrics_snapshot: Optional[Dict[str, Any]],
@@ -575,46 +607,9 @@ class UsageLedger:
                 start_t = (norm_start.get("totals") or {}) if isinstance(norm_start, dict) else {}
             else:
                 start_t = {}
-            s_since = start_t.get("since")
-            e_since = end_t.get("since")
-            if not start_t or s_since is None or e_since is None:
-                epoch_status = "unknown"
-            elif s_since != e_since:
-                epoch_status = "reset"
-            else:
-                regressed = False
-                for ck in (
-                    "requests",
-                    "prompt_tokens",
-                    "prompt_tokens_reused",
-                    "output_tokens",
-                    "prompt_ms",
-                    "decode_ms",
-                    "drafts_offered",
-                    "drafts_accepted",
-                    "file_read_mb",
-                    "ram_blobs",
-                    "file_blobs",
-                ):
-                    sv = start_t.get(ck)
-                    ev = end_t.get(ck)
-                    if (
-                        sv is not None
-                        and ev is not None
-                        and not isinstance(sv, bool)
-                        and not isinstance(ev, bool)
-                    ):
-                        try:
-                            s_num = float(sv)
-                            e_num = float(ev)
-                            if math.isfinite(s_num) and math.isfinite(e_num) and e_num < s_num:
-                                regressed = True
-                                break
-                        except (TypeError, ValueError):
-                            pass
-                epoch_status = "reset" if regressed else "matched"
+            epoch_status, can_delta = self._evaluate_counter_epoch(start_t, end_t)
             epoch_reset = epoch_status == "reset"
-            if epoch_status == "matched":
+            if can_delta:
                 d_prompt = self._counter_delta_opt(end_t, start_t, "prompt_tokens")
                 d_reused = self._counter_delta_opt(end_t, start_t, "prompt_tokens_reused")
                 d_read = (
@@ -710,12 +705,15 @@ class UsageLedger:
         if norm_hw:
             self.data["system_hardware_snapshot"] = {
                 "source": "strata_metrics_hardware",
+                "gpus": list(norm_hw.get("gpus") or []) if isinstance(norm_hw.get("gpus"), list) else [],
                 "gpu_name": norm_hw.get("gpu_name"),
                 "cpu_name": norm_hw.get("cpu_name"),
+                "cpu_pct": self._opt_num(norm_hw, "cpu_pct"),
                 "gpu_mem_used_bytes": self._opt_int(norm_hw, "gpu_mem_used_bytes"),
                 "gpu_mem_total_bytes": self._opt_int(norm_hw, "gpu_mem_total_bytes"),
                 "gpu_util_pct": self._opt_num(norm_hw, "gpu_util_pct"),
                 "gpu_temp_c": self._opt_num(norm_hw, "gpu_temp_c"),
+                "gpu_power_w": self._opt_num(norm_hw, "gpu_power_w"),
                 "gpu_pcie_gen": self._opt_int(norm_hw, "gpu_pcie_gen"),
                 "gpu_pcie_gen_max": self._opt_int(norm_hw, "gpu_pcie_gen_max"),
                 "ram_used_bytes": self._opt_int(norm_hw, "ram_used_bytes"),
@@ -740,6 +738,12 @@ class UsageLedger:
         live_norm = norm.get("live") if isinstance(norm.get("live"), dict) else {}
         res_norm = norm.get("residency_summary") if isinstance(norm.get("residency_summary"), dict) else {}
         tl_norm = norm.get("timeline_summary") if isinstance(norm.get("timeline_summary"), dict) else {}
+        raw_prom = norm.get("prometheus_metrics") if isinstance(norm.get("prometheus_metrics"), dict) else {}
+        prom_preview = {
+            str(key): value
+            for key, value in list(raw_prom.items())[:24]
+            if isinstance(key, str)
+        }
         epoch_status = delta.get("epoch_status") if isinstance(delta, dict) else None
         has_core_deltas = bool(
             isinstance(delta, dict)
@@ -752,7 +756,15 @@ class UsageLedger:
             isinstance(hw, dict)
             and any(
                 hw.get(k) is not None
-                for k in ("gpu_mem_used_bytes", "gpu_util_pct", "ram_used_bytes", "gpu_name", "cpu_name")
+                for k in (
+                    "gpu_mem_used_bytes",
+                    "gpu_util_pct",
+                    "gpu_power_w",
+                    "cpu_pct",
+                    "ram_used_bytes",
+                    "gpu_name",
+                    "cpu_name",
+                )
             )
         )
         has_any = bool(delta or expert or cc or hw or norm)
@@ -783,7 +795,11 @@ class UsageLedger:
         else:
             if not has_hw:
                 observations.append("Hardware telemetry was unavailable from `/metrics` (missing does not imply zero usage).")
-            if delta and (epoch_status == "reset" or delta.get("epoch_reset")):
+            if norm.get("metrics_format") == "prometheus" and delta and epoch_status == "unknown":
+                observations.append(
+                    "Prometheus metrics were mapped into canonical LAPO fields, but a stable engine epoch identifier was unavailable; session-wide counter deltas remain withheld."
+                )
+            elif delta and (epoch_status == "reset" or delta.get("epoch_reset")):
                 observations.append(
                     "Observed an engine metrics epoch reset (`since` changed or counters regressed); session counter deltas were marked unavailable."
                 )
@@ -832,13 +848,20 @@ class UsageLedger:
                 "file_read_mb_delta": expert.get("file_mb_delta") if expert else None,
             },
             "hardware_sample": {
+                "cpu_pct": hw.get("cpu_pct") if hw else None,
                 "gpu_mem_used_bytes": hw.get("gpu_mem_used_bytes") if hw else None,
                 "gpu_mem_total_bytes": hw.get("gpu_mem_total_bytes") if hw else None,
                 "gpu_util_pct": hw.get("gpu_util_pct") if hw else None,
                 "gpu_temp_c": hw.get("gpu_temp_c") if hw else None,
+                "gpu_power_w": hw.get("gpu_power_w") if hw else None,
+                "gpus": hw.get("gpus") if hw else None,
                 "ram_used_bytes": hw.get("ram_used_bytes") if hw else None,
                 "ram_total_bytes": hw.get("ram_total_bytes") if hw else None,
             } if hw else None,
+            "prometheus_metrics": {
+                "sample_count": len(raw_prom),
+                "preview": prom_preview,
+            } if norm.get("metrics_format") == "prometheus" else None,
             "conversation_cache": cc,
             "residency_summary": res_norm or None,
             "timeline_summary": tl_norm or None,
@@ -987,6 +1010,12 @@ class UsageLedger:
             f"- **Expert Cache Hit Rate / PCIe Share:** `{report_obj['inference_engine_summary']['expert_cache']['hit_rate'] if report_obj['inference_engine_summary']['expert_cache']['hit_rate'] is not None else 'unavailable'}` / `{report_obj['inference_engine_summary']['expert_cache']['pcie_share'] if report_obj['inference_engine_summary']['expert_cache']['pcie_share'] is not None else 'unavailable'}`",
             f"- **Phases with Unavailable Telemetry:** {report_obj['inference_engine_summary']['phases_with_unavailable_telemetry']}/{report_obj['inference_engine_summary']['phases_tracked']}",
             *([f"- **Observation:** {obs}" for obs in report_obj['inference_engine_summary']['observations']]),
+            *([
+                f"- **Prometheus metric:** {name} = {value}"
+                for name, value in list(
+                    (report_obj["inference_engine_summary"].get("prometheus_metrics") or {}).get("preview", {}).items()
+                )[:12]
+            ]),
             "",
             "## Phase-by-Phase Results",
         ]

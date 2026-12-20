@@ -35,7 +35,7 @@ if not exist ".venv\Scripts\python.exe" (
 set "VENV_PY=.venv\Scripts\python.exe"
 :: 3. Install / verify dependencies
 echo [LAPO] Verifying dependencies...
-"%VENV_PY%" -c "import requests, jsonschema" >nul 2>&1
+"%VENV_PY%" -c "import requests, jsonschema, cryptography" >nul 2>&1
 if errorlevel 1 (
     echo [LAPO] Installing requirements from requirements.txt ...
     "%VENV_PY%" -m pip install --upgrade pip

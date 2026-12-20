@@ -24,7 +24,7 @@ class TestLiveRequests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_publish_consume_rename_and_never_overwrite_unconsumed(self) -> None:
-        req_dir = self.ws / ".orchestrator" / "requests"
+        req_dir = self.cfg.requests_audit_dir
         req = publish_live_request_file(self.ws, prompt="Add input validation", phase="1", request_id="req-001")
         self.assertTrue((req_dir / "user_request.json").is_file())
         self.assertFalse((self.ws / "user_request.json").exists())
@@ -39,7 +39,7 @@ class TestLiveRequests(unittest.TestCase):
         self.assertFalse((req_dir / "user_request.json").exists())
         self.assertFalse((self.ws / "user_request.json").exists())
 
-        # Verify archived file starts with `readed_user_request_` inside .orchestrator/requests/ and root stays clean
+        # Verify archived file starts with `readed_user_request_` inside state requests dir and root stays clean
         self.assertEqual(len(list(self.ws.glob("readed_user_request_*.json"))), 0)
         readed_files = list(req_dir.glob("readed_user_request_*.json"))
         self.assertEqual(len(readed_files), 1)
@@ -48,7 +48,7 @@ class TestLiveRequests(unittest.TestCase):
         self.assertIsNone(self.mgr.poll_once())
 
     def test_legacy_root_request_file_is_consumed_and_archived_to_orchestrator(self) -> None:
-        req_dir = self.ws / ".orchestrator" / "requests"
+        req_dir = self.cfg.requests_audit_dir
         legacy_file = self.ws / "user_request.json"
         legacy_file.write_text(
             json.dumps({"request_id": "req-legacy", "phase": "active", "prompt": "Legacy root request"}),

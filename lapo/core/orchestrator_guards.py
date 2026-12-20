@@ -148,6 +148,99 @@ def _norm_rel_path(raw_p: str) -> str:
     return p
 
 
+def _build_write_file_compaction_receipt(
+    *,
+    c_body: str,
+    path_lbl: str,
+    write_status: str = "PENDING",
+) -> str:
+    sym_summary = extract_compact_symbol_summary(c_body, path_lbl=path_lbl)
+    sym_part = f" Top-level symbols: {sym_summary}." if sym_summary else ""
+    c_sha = hashlib.sha256(c_body.encode("utf-8", errors="replace")).hexdigest()[:16]
+    norm_status = str(write_status or "PENDING").strip().upper()
+    if norm_status == "SUCCESS":
+        status_clause = (
+            "WRITE STATUS: SUCCESS (confirmed by tool_result; "
+            "write success alone is NOT project verification)"
+        )
+        guidance = "Do NOT re-read solely to prove the write succeeded."
+    elif norm_status in ("FAILED", "BLOCKED"):
+        status_clause = (
+            f"WRITE STATUS: {norm_status} (write did NOT succeed; inspect tool_result error; "
+            "write success alone is NOT project verification)"
+        )
+        guidance = "Regenerate the complete real file content when retrying."
+    else:
+        status_clause = (
+            "WRITE STATUS: PENDING (check following tool_result for actual write outcome; "
+            "write success alone is NOT project verification)"
+        )
+        guidance = (
+            "Do NOT assume the write succeeded if tool_result reported an error; "
+            "do NOT re-read solely to prove the write succeeded when tool_result reports ok."
+        )
+    return (
+        f"[compacted from history: ORCHESTRATOR COMPACTED (NOT FILE CONTENT) — "
+        f"{status_clause} | "
+        f"Full {len(c_body)}-char ({c_body.count(chr(10)) + 1}-line, sha256={c_sha}) payload for '{path_lbl}' "
+        f"was submitted to write_file; only this chat-history copy was shortened to save context tokens.{sym_part} "
+        f"{guidance} "
+        f"NEVER copy, echo, or imitate this placeholder text in write_file/patch_file tool calls.]"
+    )
+
+
+def compact_assistant_tool_writes_in_place(
+    history_msg: Dict[str, Any],
+    *,
+    tool_write_outcomes: Optional[Dict[str, str]] = None,
+    write_compaction_min_chars: int = DEFAULT_WRITE_COMPACTION_MIN_CHARS,
+) -> int:
+    """
+    Compact oversized native `write_file` arguments in an already-appended assistant
+    history message AFTER tool execution completes, stamping the real write outcome
+    (SUCCESS / FAILED / BLOCKED) instead of compacting before dispatch.
+    """
+    if not isinstance(history_msg, dict) or not history_msg.get("tool_calls"):
+        return 0
+    outcomes = tool_write_outcomes or {}
+    min_write_chars = max(0, int(write_compaction_min_chars))
+    chars_stripped = 0
+    for tc in history_msg["tool_calls"]:
+        if not isinstance(tc, dict):
+            continue
+        fn = tc.get("function") or {}
+        if str(fn.get("name") or "") != "write_file":
+            continue
+        raw_args = fn.get("arguments")
+        if isinstance(raw_args, dict):
+            parsed_args = raw_args
+            raw_args_str = json.dumps(raw_args, ensure_ascii=False)
+        else:
+            raw_args_str = str(raw_args or "{}")
+            try:
+                parsed_args = json.loads(raw_args_str, strict=False)
+            except Exception:
+                continue
+        if (
+            isinstance(parsed_args, dict)
+            and isinstance(parsed_args.get("content"), str)
+            and len(parsed_args["content"]) > min_write_chars
+        ):
+            c_body = parsed_args["content"]
+            path_lbl = str(parsed_args.get("path") or "unknown")
+            tc_id = str(tc.get("id") or "")
+            status = outcomes.get(tc_id) or outcomes.get(_norm_rel_path(path_lbl)) or "PENDING"
+            receipt = _build_write_file_compaction_receipt(
+                c_body=c_body,
+                path_lbl=path_lbl,
+                write_status=status,
+            )
+            compact_args = json.dumps({"path": path_lbl, "content": receipt}, ensure_ascii=False)
+            chars_stripped += max(0, len(raw_args_str) - len(compact_args))
+            fn["arguments"] = compact_args
+    return chars_stripped
+
+
 def sanitize_assistant_message_with_metrics(
     raw_msg: Dict[str, Any],
     strip_reasoning: bool = True,
@@ -155,14 +248,24 @@ def sanitize_assistant_message_with_metrics(
     inline_written: Optional[List[str]] = None,
     is_truncated_empty: bool = False,
     write_compaction_min_chars: int = DEFAULT_WRITE_COMPACTION_MIN_CHARS,
+    compact_native_tool_writes: Optional[bool] = None,
+    tool_write_outcomes: Optional[Dict[str, str]] = None,
 ) -> Tuple[Dict[str, Any], int]:
     """
     Append-only single-pass history hygiene applied ONCE before inserting into history.
     Preserves earlier turns byte-identically for Strata Conversation Cache reuse.
+    When `compact_native_tool_writes=False`, native `write_file` arguments remain intact
+    until post-execution compaction via `compact_assistant_tool_writes_in_place`.
     """
     history_msg = copy.deepcopy(raw_msg)
     chars_stripped = 0
     min_write_chars = max(0, int(write_compaction_min_chars))
+    should_compact_native = (
+        bool(compact_file_writes)
+        if compact_native_tool_writes is None
+        else bool(compact_native_tool_writes)
+    )
+    outcomes = tool_write_outcomes or {}
 
     if strip_reasoning and history_msg.get("reasoning_content"):
         chars_stripped += len(str(history_msg.get("reasoning_content") or ""))
@@ -182,7 +285,7 @@ def sanitize_assistant_message_with_metrics(
                 continue
 
             if (
-                compact_file_writes
+                should_compact_native
                 and fn_name == "write_file"
                 and isinstance(parsed_args, dict)
                 and isinstance(parsed_args.get("content"), str)
@@ -190,18 +293,12 @@ def sanitize_assistant_message_with_metrics(
             ):
                 c_body = parsed_args["content"]
                 path_lbl = str(parsed_args.get("path") or "unknown")
-                sym_summary = extract_compact_symbol_summary(c_body, path_lbl=path_lbl)
-                sym_part = f" Top-level symbols: {sym_summary}." if sym_summary else ""
-                c_sha = hashlib.sha256(c_body.encode("utf-8", errors="replace")).hexdigest()[:16]
-                receipt = (
-                    f"[compacted from history: ORCHESTRATOR COMPACTED (NOT FILE CONTENT) — "
-                    f"WRITE STATUS: PENDING (check following tool_result for actual write outcome; "
-                    f"write success alone is NOT project verification) | "
-                    f"Full {len(c_body)}-char ({c_body.count(chr(10)) + 1}-line, sha256={c_sha}) payload for '{path_lbl}' "
-                    f"was submitted to write_file; only this chat-history copy was shortened to save context tokens.{sym_part} "
-                    f"Do NOT assume the write succeeded if tool_result reported an error; "
-                    f"do NOT re-read solely to prove the write succeeded when tool_result reports ok. "
-                    f"NEVER copy, echo, or imitate this placeholder text in write_file/patch_file tool calls.]"
+                tc_id = str(tc.get("id") or "")
+                status = outcomes.get(tc_id) or outcomes.get(_norm_rel_path(path_lbl)) or "PENDING"
+                receipt = _build_write_file_compaction_receipt(
+                    c_body=c_body,
+                    path_lbl=path_lbl,
+                    write_status=status,
                 )
                 compact_args = json.dumps({"path": path_lbl, "content": receipt}, ensure_ascii=False)
                 chars_stripped += max(0, len(raw_args) - len(compact_args))

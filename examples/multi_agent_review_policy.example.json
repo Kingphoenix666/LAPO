@@ -1,0 +1,164 @@
+{
+  "multi_agent_review": {
+    "enabled": true,
+    "required_independent_observers": [
+      "observer:gpt",
+      "observer:gemini"
+    ],
+    "review_room": {
+      "enabled": true,
+      "independent_first": true,
+      "allow_observer_discussion": true,
+      "workspace_isolation": true
+    },
+    "observers": {
+      "gpt": {
+        "enabled": true,
+        "can_read_source": true,
+        "can_read_verification": true,
+        "can_read_terminal_summaries": false,
+        "can_submit_findings": true,
+        "can_discuss": true,
+        "can_suggest_live_requests": true,
+        "allowed_paths": ["**"],
+        "denied_paths": [
+          "**/.env",
+          "**/.env.*",
+          "**/*.key",
+          "**/*.pem",
+          "**/*.p12",
+          "**/*.pfx",
+          "**/*credentials*",
+          "**/*secret*",
+          "**/.ssh",
+          "**/.ssh/**",
+          "**/.aws",
+          "**/.aws/**",
+          "**/.azure",
+          "**/.azure/**",
+          "**/.gnupg",
+          "**/.gnupg/**"
+        ],
+        "allowed_event_types": [
+          "project.started",
+          "phase.started",
+          "file.write.committed",
+          "file.patch.committed",
+          "verification.completed",
+          "phase.completion.proposed",
+          "phase.completed",
+          "phase.blocked"
+        ],
+        "max_findings_per_phase": 50,
+        "max_messages_per_minute": 20,
+        "max_messages_per_phase": 500,
+        "max_message_chars": 4000,
+        "max_finding_chars": 8000,
+        "max_source_chars": 24000
+      },
+      "gemini": {
+        "enabled": true,
+        "can_read_source": true,
+        "can_read_verification": true,
+        "can_read_terminal_summaries": false,
+        "can_submit_findings": true,
+        "can_discuss": true,
+        "can_suggest_live_requests": true,
+        "allowed_paths": ["**"],
+        "denied_paths": [
+          "**/.env",
+          "**/.env.*",
+          "**/*.key",
+          "**/*.pem",
+          "**/*.p12",
+          "**/*.pfx",
+          "**/*credentials*",
+          "**/*secret*",
+          "**/.ssh",
+          "**/.ssh/**",
+          "**/.aws",
+          "**/.aws/**",
+          "**/.azure",
+          "**/.azure/**",
+          "**/.gnupg",
+          "**/.gnupg/**"
+        ],
+        "allowed_event_types": [
+          "project.started",
+          "phase.started",
+          "file.write.committed",
+          "file.patch.committed",
+          "verification.completed",
+          "phase.completion.proposed",
+          "phase.completed",
+          "phase.blocked"
+        ],
+        "max_findings_per_phase": 50,
+        "max_messages_per_minute": 20,
+        "max_messages_per_phase": 500,
+        "max_message_chars": 4000,
+        "max_finding_chars": 8000,
+        "max_source_chars": 24000
+      }
+    },
+    "observer_runner": {
+      "enabled": false,
+      "providers": {
+        "gpt": {
+          "enabled": false,
+          "provider_type": "openai",
+          "base_url": "https://api.openai.com/v1",
+          "model": "",
+          "credential_key_id": "observer-openai",
+          "timeout_s": 90,
+          "max_retries": 1,
+          "max_output_tokens": 4000
+        },
+        "gemini": {
+          "enabled": false,
+          "provider_type": "gemini",
+          "base_url": "https://generativelanguage.googleapis.com/v1beta",
+          "model": "",
+          "credential_key_id": "observer-gemini",
+          "timeout_s": 90,
+          "max_retries": 1,
+          "max_output_tokens": 4000
+        }
+      },
+      "scheduler": {
+        "debounce_seconds": 6,
+        "min_interval_seconds": 30,
+        "max_pending_phases": 8,
+        "max_files_per_review": 12,
+        "max_chars_per_file": 18000
+      }
+    },
+    "review_gate": {
+      "mode": "off",
+      "owner_actor_id": "observer:gpt",
+      "min_severity": "medium"
+    },
+    "live_request_policy": {
+      "authority_mode": "user_only",
+      "primary_owner": "observer:gpt",
+      "fallback_owner": "observer:gemini",
+      "min_consensus_observers": 2,
+      "min_severity": "medium",
+      "min_confidence": 0.6,
+      "require_evidence": true,
+      "merge_similar_findings": true,
+      "stale_finding_policy": "revalidate",
+      "delivery_policy": "safe_tool_boundary",
+      "interrupt_executor": false,
+      "max_in_flight": 1,
+      "max_queued_per_phase": 5,
+      "max_requests_per_phase": 4,
+      "max_requests_per_project": 20,
+      "per_observer_max_requests_per_phase": 4,
+      "cooldown_seconds": 45,
+      "debounce_seconds": 5,
+      "max_prompt_chars": 1800,
+      "pause_observer_requests": false
+    }
+  }
+}

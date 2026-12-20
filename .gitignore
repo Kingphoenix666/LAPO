@@ -4,6 +4,7 @@ __pycache__/
 *$py.class
 *.egg-info/
 .eggs/
+.pytest_cache/
 build/
 dist/
 *.whl
@@ -29,3 +30,11 @@ release/
 # Isolated Laya CPU sidecar virtual environment
 .venv_laya/
 *.pyc
+.venv_mcp/
+
+# VS Code Extension build artifacts
+vscode-extension/node_modules/
+vscode-extension/dist/
+vscode-extension/out/
+vscode-extension/out-test/
+vscode-extension/*.vsix

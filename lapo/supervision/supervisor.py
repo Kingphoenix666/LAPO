@@ -72,6 +72,7 @@ class LayaSupervisor:
         self._lock = threading.Lock()
         self._task_cache: Dict[str, TaskSupervisionDecision] = {}
         self._ps_pre_cache: Dict[str, PowerShellPreDecision] = {}
+        self._phase_complexity: Dict[int, str] = {}
         self._health: Optional[LayaHealthStatus] = None
         self._stats: Dict[str, Any] = {
             "mode": laya_config.mode,
@@ -103,6 +104,11 @@ class LayaSupervisor:
         return self.laya_config.mode
     def is_enabled(self) -> bool:
         return self.laya_config.enabled
+
+    def get_phase_complexity(self, phase_id: int) -> Optional[str]:
+        """Return the latest Laya-detected complexity tier for `phase_id` (SIMPLE/NORMAL/COMPLEX/CRITICAL), or None."""
+        with self._lock:
+            return self._phase_complexity.get(int(phase_id))
     def log_path(self) -> Optional[Path]:
         if self.logs_dir is None:
             return None
@@ -227,6 +233,8 @@ class LayaSupervisor:
         )
         with self._lock:
             if decision.ok and decision.complexity:
+                tier = str(decision.complexity).strip().upper()
+                self._phase_complexity[int(phase_id)] = tier
                 cc = self._stats["complexity_counts"]
                 cc[decision.complexity] = cc.get(decision.complexity, 0) + 1
             if resolution.applied:

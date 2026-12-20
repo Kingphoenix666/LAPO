@@ -20,6 +20,58 @@ IGNORED_DIR_NAMES = {
     "dist",
     "build",
 }
+IGNORED_DIR_PREFIXES = (".venv",)
+IGNORED_DIR_SUFFIXES = (".egg-info",)
+
+SAFE_ENV_TEMPLATE_NAMES = {
+    ".env.example",
+    ".env.sample",
+    ".env.template",
+    ".env.dist",
+}
+SENSITIVE_FILENAMES = {
+    ".env",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "id_dsa",
+    ".npmrc",
+    ".pypirc",
+    ".netrc",
+    "credentials.json",
+    "secrets.json",
+}
+SENSITIVE_FILE_SUFFIXES = (
+    ".pem",
+    ".key",
+    ".p12",
+    ".pfx",
+    ".jks",
+    ".keystore",
+    ".kdbx",
+)
+
+
+def is_ignored_dir_name(name: str) -> bool:
+    """Return True for virtualenvs, build outputs, caches, and internal directories."""
+    if name in IGNORED_DIR_NAMES:
+        return True
+    low = (name or "").strip().lower()
+    return any(low.startswith(p) for p in IGNORED_DIR_PREFIXES) or any(
+        low.endswith(s) for s in IGNORED_DIR_SUFFIXES
+    )
+
+
+def is_sensitive_file_name(name: str) -> bool:
+    """Return True for credential, secret, or private-key filenames off-limits to tools."""
+    low = (name or "").strip().lower()
+    if not low or low in SAFE_ENV_TEMPLATE_NAMES:
+        return False
+    if low in SENSITIVE_FILENAMES or low.startswith(".env."):
+        return True
+    return any(low.endswith(suf) for suf in SENSITIVE_FILE_SUFFIXES)
+
+
 MUTATING_TOOLS = {
     "write_file",
     "patch_file",

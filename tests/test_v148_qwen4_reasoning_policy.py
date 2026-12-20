@@ -231,7 +231,7 @@ class TestV148Qwen4ReasoningPolicy(unittest.TestCase):
             cfg, _ = _load_config_from_args(args)
             cfg.sampling_overrides = {"top_p": 0.9, "top_k": 24}
             cfg.ensure_orchestrator_dirs()
-            settings_path = Path(tmp) / ".orchestrator" / "project_settings.json"
+            settings_path = cfg.project_settings_file
             settings_path.write_text(json.dumps(cfg.to_safe_dict(), indent=2), encoding="utf-8")
             saved_dict = RuntimeConfig.load_project_settings(Path(tmp))
             self.assertIsInstance(saved_dict, dict)

@@ -21,6 +21,7 @@ from lapo.tools.tool_schemas import (
     PLACEHOLDER_MAX_CHARS,
     PROTECTED_ROOT_NAMES,
     TERMINAL_LOG_NAME_RE,
+    is_sensitive_file_name,
 )
 
 
@@ -28,6 +29,16 @@ def is_inside_snapshot_backup_root(config: RuntimeConfig, resolved: Path) -> boo
     try:
         snap_root = config.snapshot_backups_root.resolve()
         resolved.relative_to(snap_root)
+        return True
+    except Exception:
+        return False
+
+
+def is_inside_state_root(config: RuntimeConfig, resolved: Path) -> bool:
+    """Return True if `resolved` points inside LAPO's configured orchestrator state root."""
+    try:
+        state_root = config.orchestrator_dir.resolve()
+        resolved.relative_to(state_root)
         return True
     except Exception:
         return False
@@ -84,7 +95,11 @@ def resolve_workspace_path(
         raise PermissionError("Operation requires a file or subdirectory path, not workspace root.")
 
     top_part = rel.parts[0]
-    if top_part in PROTECTED_ROOT_NAMES or is_inside_snapshot_backup_root(config, resolved):
+    if (
+        top_part in PROTECTED_ROOT_NAMES
+        or is_inside_snapshot_backup_root(config, resolved)
+        or is_inside_state_root(config, resolved)
+    ):
         raise PermissionError(
             f"Access denied: '{top_part}' is a protected internal directory off-limits to model tools."
         )
@@ -92,6 +107,11 @@ def resolve_workspace_path(
     if rel.name == "user_request.json" or rel.name.startswith("readed_user_request_"):
         raise PermissionError(
             "Access denied: Live user request control files cannot be accessed directly by model tools."
+        )
+
+    if is_sensitive_file_name(rel.name):
+        raise PermissionError(
+            f"Access denied: '{rel.name}' is a protected sensitive/credential file off-limits to model and MCP tools."
         )
 
     return resolved, rel_posix
@@ -137,17 +157,21 @@ def resolve_readonly_terminal_log(
     workspace_root: Path,
     rel_path: str,
 ) -> Optional[Tuple[Path, str]]:
-    """Allow read-only access solely to LAPO-saved terminal logs in .orchestrator/logs/terminal_*.log."""
+    """Allow read-only access solely to LAPO-saved terminal logs in <state_root>/logs/terminal_*.log."""
+    del workspace_root  # Resolved directly against config.logs_dir so external State Root works seamlessly.
     norm = (rel_path or "").strip().replace("\\", "/")
     while norm.startswith("./"):
         norm = norm[2:]
-    if not norm.startswith(".orchestrator/logs/terminal_"):
+    prefix = ".orchestrator/logs/"
+    if not norm.startswith(prefix + "terminal_"):
         return None
 
-    # Keep workspace_root in the same canonical form as resolved candidates.
-    workspace_root = Path(workspace_root).resolve()
+    fname = norm[len(prefix):]
+    if "/" in fname or "\\" in fname or not TERMINAL_LOG_NAME_RE.fullmatch(fname):
+        raise PermissionError("Access denied: only terminal_*.log files may be read from .orchestrator/logs.")
+
     logs_root = config.logs_dir.resolve()
-    candidate = workspace_root / norm
+    candidate = logs_root / fname
     resolved = candidate.resolve()
     try:
         rel_to_logs = resolved.relative_to(logs_root)
@@ -165,7 +189,8 @@ def validate_content_safety(config: RuntimeConfig, content: str) -> None:
         raise ValueError(
             "COMPACTION_STUB_BLOCKED: Refused to write LAPO history compaction placeholder text to disk. "
             "Do NOT copy or imitate '[ORCHESTRATOR COMPACTED ...]' or '[compacted from history: ...]' stubs "
-            "into write_file or patch_file; provide the real file content instead."
+            "into write_file or patch_file. Regenerate the complete real file content from scratch "
+            "(or call read_file first if modifying an existing file) and retry."
         )
     encoded = content.encode("utf-8")
     if len(encoded) > config.max_file_size_bytes:
@@ -307,7 +332,7 @@ def verify_and_guard_locked_files(
     names = [v["path"] for v in violated]
     if policy == "quarantine":
         action_msg = (
-            "LAPO quarantined the mutated copy under .orchestrator/quarantine/ and restored "
+            "LAPO quarantined the mutated copy under the orchestrator quarantine directory and restored "
             "the locked file(s) byte-for-byte."
         )
     elif policy == "auto_restore":

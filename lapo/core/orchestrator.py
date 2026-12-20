@@ -24,6 +24,7 @@ from lapo.core.live_request_manager import LiveRequestManager
 from lapo.core.orchestrator_guards import (
     ANTI_THRASHING_EXEMPT_PREFIXES,
     build_truncated_json_recovery_message,
+    compact_assistant_tool_writes_in_place,
     is_substantive_path,
     record_edit_and_check_thrashing,
     sanitize_assistant_message_for_history,
@@ -55,6 +56,10 @@ from lapo.core.verification_cache import VisualEvidenceStore, build_model_cache_
 from lapo.events import EventBus, EventType
 from lapo.models import atomic_write_json, read_json_safe
 from lapo.models import PhaseDefinition, VerificationSuiteResult, resolve_reasoning_policy, utc_now_iso
+from lapo.review.bridge import ReviewLiveRequestBridge
+from lapo.review.journal import ActivityJournal
+from lapo.review.runner import ObserverRunner
+from lapo.review.gate import PhaseReviewGate
 from lapo.tools.inline_file_writer import extract_text_tool_calls
 from lapo.tools.workspace_tools import TOOLS_SCHEMA, WorkspaceTools
 
@@ -94,6 +99,54 @@ class ProjectOrchestrator:
         self.recovery_manager = RecoveryManager(config)
         self.backup_manager = BackupManager(config, event_bus=self.events)
         self.usage_ledger = UsageLedger(config)
+        self.activity_journal = ActivityJournal(
+            config.orchestrator_dir / "review_journal",
+            project_id=config.workspace_dir.name,
+        )
+        self.activity_journal.attach_event_bus(
+            self.events,
+            get_active_phase_id=lambda: (
+                self.phase_manager.get_active_phase().id
+                if getattr(self.phase_manager, "plan", None) is not None
+                else None
+            ),
+            executor_actor_id="executor:local",
+        )
+        self._executor_lifecycle_lock = threading.RLock()
+        self._accepting_observer_requests = False
+        self._stop_event = threading.Event()
+        self._pause_event = threading.Event()
+        self._pause_event.set()
+        self._pause_reason: Optional[str] = None
+        self._auto_pause_reason_code: Optional[str] = None
+        self._auto_pause_phase_id: Optional[int] = None
+        self._running = False
+        self._phase_transitioned_this_turn = False
+        self._project_finished = False
+
+        self.review_bridge = ReviewLiveRequestBridge.from_orchestrator_dir(
+            config.orchestrator_dir,
+            live_request_manager=self.live_request_manager,
+            journal=self.activity_journal,
+            executor_lifecycle_lock=self._executor_lifecycle_lock,
+            accepting_requests_check=self._can_accept_observer_requests,
+        )
+        self.observer_runner = ObserverRunner(
+            orchestrator_dir=config.orchestrator_dir,
+            journal=self.activity_journal,
+            review_bridge=self.review_bridge,
+            runtime_config=config,
+            phase_manager=self.phase_manager,
+            event_bus=self.events,
+            get_phase_complexity=self.laya_supervisor.get_phase_complexity,
+            on_review_finished=self._on_observer_review_finished,
+        )
+        self.review_gate = PhaseReviewGate(
+            config.orchestrator_dir,
+            journal=self.activity_journal,
+            review_bridge=self.review_bridge,
+            observer_runner=self.observer_runner,
+        )
         self.context_manager = ContextManager(config, self.adapter)
         self.compaction_manager = CompactionManager(
             phase_manager=self.phase_manager,
@@ -104,11 +157,6 @@ class ProjectOrchestrator:
             usage_ledger=self.usage_ledger,
             event_bus=self.events,
         )
-
-        self._stop_event = threading.Event()
-        self._pause_event = threading.Event()
-        self._pause_event.set()
-        self._running = False
 
         self.tools = WorkspaceTools(
             config=config,
@@ -133,10 +181,9 @@ class ProjectOrchestrator:
             get_active_phase_mode=lambda: getattr(self.phase_manager.get_active_phase(), "phase_mode", "implement"),
             get_active_report_paths=lambda: list(getattr(self.phase_manager.get_active_phase(), "report_paths", []) or []),
             on_audit_violation=self._record_audit_violation,
+            activity_journal=self.activity_journal,
         )
 
-        self._phase_transitioned_this_turn = False
-        self._project_finished = False
         self._messages: List[Dict[str, Any]] = []
         self._system_prompt: str = ""
         self._unverified_visual_tasks: List[Dict[str, Any]] = []
@@ -241,24 +288,181 @@ class ProjectOrchestrator:
     def is_paused(self) -> bool:
         return not self._pause_event.is_set()
 
-    def pause(self) -> None:
+    def _get_executor_lifecycle_lock(self) -> threading.RLock:
+        lock = getattr(self, "_executor_lifecycle_lock", None)
+        if lock is None:
+            lock = threading.RLock()
+            self._executor_lifecycle_lock = lock
+        return lock
+
+    def _can_accept_observer_requests(self) -> bool:
+        """Fail-closed check compatible with both full `__init__` and `__new__` instances."""
+        lock = self._get_executor_lifecycle_lock()
+        with lock:
+            running = bool(getattr(self, "_running", False))
+            finished = bool(getattr(self, "_project_finished", False))
+            stop_evt = getattr(self, "_stop_event", None)
+            stopped = bool(stop_evt.is_set()) if stop_evt is not None else True
+            accepting = getattr(self, "_accepting_observer_requests", None)
+            if accepting is False:
+                return False
+            return bool(running and not finished and not stopped)
+
+    @property
+    def has_active_executor_loop(self) -> bool:
+        """Public, fail-closed signal for whether the Executor can accept new work."""
+        return self._can_accept_observer_requests()
+
+    def _write_runtime_state(self, state: str, *, pause_reason: Optional[str] = None) -> None:
+        """Persist lightweight execution state (running/paused/stopped) for MCP/UI observability."""
+        try:
+            orch_dir = getattr(getattr(self, "config", None), "orchestrator_dir", None)
+            if orch_dir is None or not orch_dir.is_dir():
+                return
+            active_id = None
+            active_name = None
+            pm = getattr(self, "phase_manager", None)
+            if pm is not None and getattr(pm, "plan", None) is not None:
+                try:
+                    ap = pm.get_active_phase()
+                    active_id = ap.id
+                    active_name = ap.name
+                except Exception:
+                    pass
+            payload = {
+                "state": str(state),
+                "running": bool(getattr(self, "_running", False)),
+                "paused": bool(not self._pause_event.is_set()),
+                "pause_reason": str(pause_reason)[:300] if pause_reason else None,
+                "active_phase_id": active_id,
+                "active_phase_name": active_name,
+                "updated_utc": utc_now_iso(),
+            }
+            atomic_write_json(orch_dir / "execution_runtime_state.json", payload)
+        except Exception:
+            pass
+
+    def _paused_keep_alive_interval_s(self) -> float:
+        gate = getattr(self, "review_gate", None)
+        if gate is not None and hasattr(gate, "settings"):
+            try:
+                cfg = gate.settings() or {}
+                raw = cfg.get("keep_alive_interval_s")
+                if raw is not None:
+                    return max(10.0, min(float(raw), 300.0))
+            except Exception:
+                pass
+        return 45.0
+
+    def _keep_local_model_warm_while_paused(self) -> None:
+        adapter = getattr(self, "adapter", None)
+        if adapter is not None and hasattr(adapter, "discover_models"):
+            try:
+                adapter.discover_models()
+            except Exception:
+                pass
+
+    def pause(
+        self,
+        reason: Optional[str] = None,
+        *,
+        reason_code: Optional[str] = None,
+        phase_id: Optional[int] = None,
+    ) -> None:
+        self._pause_reason = str(reason or "Paused by user.")
+        self._auto_pause_reason_code = str(reason_code).strip() if reason_code else None
+        self._auto_pause_phase_id = int(phase_id) if phase_id is not None else None
         self._pause_event.clear()
-        self.events.emit(EventType.STATUS, "Paused by user.", level="warning")
+        self._write_runtime_state("paused", pause_reason=self._pause_reason)
+        self.events.emit(EventType.STATUS, self._pause_reason, level="warning")
 
     def resume(self) -> None:
+        self._pause_reason = None
+        self._auto_pause_reason_code = None
+        self._auto_pause_phase_id = None
         self._pause_event.set()
+        self._write_runtime_state("running", pause_reason=None)
         self.events.emit(EventType.STATUS, "Resumed execution.", level="info")
 
+    def _on_observer_review_finished(self, result: Dict[str, Any]) -> None:
+        """Auto-resume Executor if it was only auto-paused by a review-approval timeout and the review has now landed."""
+        if not self.is_paused or self._stop_event.is_set():
+            return
+        if self._auto_pause_reason_code != "REVIEW_APPROVAL_TIMEOUT_ESCALATED_TO_OWNER":
+            return
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            return
+        status = str(result.get("status") or "")
+        if status not in ("reviewed", "skipped_by_laya_tier"):
+            return
+        try:
+            res_phase = int(result.get("phase_id") or -1)
+        except (TypeError, ValueError):
+            return
+        paused_phase = self._auto_pause_phase_id
+        if paused_phase is not None and res_phase != int(paused_phase):
+            return
+        gate = getattr(self, "review_gate", None)
+        if gate is not None and hasattr(gate, "reset_timeout_escalation"):
+            try:
+                gate.reset_timeout_escalation(res_phase)
+            except Exception:
+                pass
+        arb = str(result.get("arbitration_status") or "none")
+        self.events.emit(
+            EventType.LOG,
+            f"[AUTO-RESUME] Phase {res_phase} observer review finished ({status}, arbitration={arb}); "
+            "resuming Executor automatically.",
+            level="info",
+        )
+        self.resume()
+
     def stop(self) -> None:
-        self._stop_event.set()
+        with self._get_executor_lifecycle_lock():
+            self._accepting_observer_requests = False
+            self._stop_event.set()
+        self._pause_reason = None
+        self._auto_pause_reason_code = None
+        self._auto_pause_phase_id = None
         self._pause_event.set()
+        self._write_runtime_state("stopping", pause_reason=None)
         self.events.emit(EventType.STATUS, "Stopping and saving state...", level="warning")
 
     def _wait_if_paused(self) -> bool:
+        if self._pause_event.is_set():
+            return not self._stop_event.is_set()
+        keep_alive_s = self._paused_keep_alive_interval_s()
+        sleep_step = min(0.15, max(0.01, keep_alive_s / 2.0)) if keep_alive_s > 0 else 0.15
+        last_ping = time.monotonic()
         while not self._pause_event.is_set():
             if self._stop_event.is_set():
                 return False
-            time.sleep(0.15)
+            # Belt-and-suspenders: if auto-paused only due to a review wait timeout and a Live Request
+            # has now arrived for that phase, clear the timeout escalation and resume automatically.
+            if (
+                self._auto_pause_reason_code == "REVIEW_APPROVAL_TIMEOUT_ESCALATED_TO_OWNER"
+                and self._auto_pause_phase_id is not None
+            ):
+                try:
+                    if self.live_request_manager.get_unresolved_for_phase(self._auto_pause_phase_id):
+                        gate = getattr(self, "review_gate", None)
+                        if gate is not None and hasattr(gate, "reset_timeout_escalation"):
+                            gate.reset_timeout_escalation(self._auto_pause_phase_id)
+                        self.events.emit(
+                            EventType.LOG,
+                            f"[AUTO-RESUME] New Live Request queued for Phase {self._auto_pause_phase_id} after timeout; "
+                            "resuming Executor automatically.",
+                            level="info",
+                        )
+                        self.resume()
+                        break
+                except Exception:
+                    pass
+            now_m = time.monotonic()
+            if keep_alive_s > 0 and (now_m - last_ping) >= keep_alive_s:
+                last_ping = now_m
+                self._keep_local_model_warm_while_paused()
+            time.sleep(sleep_step)
         return not self._stop_event.is_set()
 
     def _maybe_run_periodic_backup(self) -> None:
@@ -353,6 +557,20 @@ class ProjectOrchestrator:
                 self.adapter.refresh_network_settings()
             except Exception:
                 pass
+        # Hot-reload ObserverRunner policy mid-run so enabling/disabling observers takes effect immediately
+        runner = getattr(self, "observer_runner", None)
+        if runner is not None:
+            try:
+                now_enabled = bool(runner.is_enabled())
+                was_started = bool(getattr(runner, "_started", False))
+                if now_enabled and not was_started:
+                    if runner.start():
+                        changes.append("observer_runner=started")
+                elif not now_enabled and was_started:
+                    runner.stop()
+                    changes.append("observer_runner=stopped")
+            except Exception:
+                pass
         if changes:
             self.events.emit(
                 EventType.LOG,
@@ -389,6 +607,8 @@ class ProjectOrchestrator:
         inline_written: Optional[List[str]] = None,
         is_truncated_empty: bool = False,
         write_compaction_min_chars: int = 4000,
+        compact_native_tool_writes: Optional[bool] = None,
+        tool_write_outcomes: Optional[Dict[str, str]] = None,
     ) -> Tuple[Dict[str, Any], int]:
         return sanitize_assistant_message_with_metrics(
             raw_msg,
@@ -397,6 +617,8 @@ class ProjectOrchestrator:
             inline_written=inline_written,
             is_truncated_empty=is_truncated_empty,
             write_compaction_min_chars=write_compaction_min_chars,
+            compact_native_tool_writes=compact_native_tool_writes,
+            tool_write_outcomes=tool_write_outcomes,
         )
 
     @staticmethod
@@ -471,6 +693,27 @@ class ProjectOrchestrator:
                 raise RuntimeError("Cannot resume: no saved phase_execution_plan.json found.")
             if plan.is_finished:
                 raise RuntimeError("Saved session is already finished.")
+            # Preserve logical run_id across Recover/Resume so ObserverRunner & ReviewRoom
+            # continue seeing committed revisions from this phase, and clear any stale
+            # escalated_to_owner lock from a previous stopped attempt.
+            try:
+                active_pid = int(self.phase_manager.get_active_phase().id)
+            except Exception:
+                active_pid = getattr(plan, "active_phase_id", None)
+            try:
+                resumed_run_id = self.activity_journal.find_resumable_run_id(
+                    plan_id=getattr(plan, "plan_id", None),
+                    phase_id=active_pid,
+                )
+                if resumed_run_id:
+                    self.activity_journal.run_id = resumed_run_id
+            except Exception:
+                pass
+            if active_pid is not None and hasattr(self.review_gate, "reset_escalated_request"):
+                try:
+                    self.review_gate.reset_escalated_request(int(active_pid))
+                except Exception:
+                    pass
             integrity_issues = self.lock_manager.verify_integrity()
             if integrity_issues:
                 self.events.emit(
@@ -538,14 +781,18 @@ class ProjectOrchestrator:
         start_metrics = self.adapter.fetch_strata_metrics()
         self._initial_metrics_snapshot = start_metrics
         caps_dict = inspection.capabilities.to_dict() if hasattr(inspection, "capabilities") and inspection.capabilities is not None else None
+        meta_obj = getattr(inspection, "server_metadata", None) if isinstance(getattr(inspection, "server_metadata", None), dict) else {}
+        start_diag = getattr(self.adapter, "last_metrics_fetch_diagnostic", None)
+        if not isinstance(start_diag, dict) and isinstance(meta_obj.get("strata_metrics_fetch"), dict):
+            start_diag = meta_obj.get("strata_metrics_fetch")
         self.usage_ledger.mark_started(
             detected_ctx=inspection.detected_context_tokens,
             engine_version=inspection.engine_version,
             strata_metrics_snapshot=start_metrics,
             component_versions=getattr(inspection, "component_versions", None),
             runtime_capabilities=caps_dict,
-            metrics_fetch_diagnostic=getattr(self.adapter, "last_metrics_fetch_diagnostic", None),
-            provider_category=(getattr(inspection, "server_metadata", None) or {}).get("provider_category"),
+            metrics_fetch_diagnostic=start_diag,
+            provider_category=meta_obj.get("provider_category"),
         )
         vis_cap = getattr(inspection, "vision_capability", VISION_UNKNOWN)
         vis_src = getattr(inspection, "vision_source", None) or "unknown"
@@ -572,10 +819,14 @@ class ProjectOrchestrator:
         resume: bool = False,
         max_turns: int = 5000,
     ) -> Dict[str, Any]:
-        self._stop_event.clear()
-        self._pause_event.set()
-        self._running = True
-        self._project_finished = False
+        with self._get_executor_lifecycle_lock():
+            self._stop_event.clear()
+            self._pause_event.set()
+            self._pause_reason = None
+            self._running = True
+            self._project_finished = False
+            self._accepting_observer_requests = True
+        self._write_runtime_state("running")
 
         try:
             plan = self._prepare_run(raw_phases, resume=resume)
@@ -585,6 +836,19 @@ class ProjectOrchestrator:
             active = self.phase_manager.get_active_phase()
             tracked_phase_id = active.id
             tracked_phase_name = active.name
+            self.events.emit(
+                EventType.PROJECT_STARTED,
+                f"Project run {'resumed' if resume else 'started'} at Phase {active.id}/{len(plan.phases)}: {active.name}",
+                data={
+                    "plan_id": plan.plan_id,
+                    "resume": bool(resume),
+                    "active_phase_id": active.id,
+                    "active_phase_name": active.name,
+                    "total_phases": len(plan.phases),
+                    "model_name": self.config.model_name,
+                },
+                level="info",
+            )
             try:
                 self.usage_ledger.begin_phase_telemetry(
                     active.id,
@@ -599,6 +863,16 @@ class ProjectOrchestrator:
                 data={"active_phase_id": active.id, "active_phase_name": active.name, "total_phases": len(plan.phases)},
                 level="info",
             )
+            # Start the optional Observer Runner only after PROJECT_STARTED is
+            # journaled, so concurrent MCP writers discover the current run_id.
+            try:
+                self.observer_runner.start()
+            except Exception as observer_exc:
+                self.events.emit(
+                    EventType.LOG,
+                    f"[OBSERVER] Startup failed safely: {str(observer_exc)[:180]}",
+                    level="warning",
+                )
             self.live_request_manager.start_watcher()
 
             awaiting_compaction = False
@@ -765,16 +1039,26 @@ class ProjectOrchestrator:
                 is_truncated_empty = (
                     result.finish_reason == "length" and not inline_written and not native_tool_calls and not text_tool_calls
                 )
+                compact_writes_cfg = getattr(self.config, "compact_history_file_writes", True)
+                # Avoid compacting write_file payloads when context is still very low (<15% of trigger
+                # and <24K tokens) so local models do not see compaction placeholders early in a phase
+                # and imitate them (COMPACTION_STUB_BLOCKED).
+                compact_writes_enabled = bool(compact_writes_cfg) and (
+                    post_tokens >= 24000 or float(getattr(post_snap, "trigger_progress_pct", 0.0)) >= 15.0
+                )
+                write_compact_min = getattr(self.config, "write_compaction_min_chars", 4000)
                 history_msg, chars_stripped = self._sanitize_assistant_message_with_metrics(
                     raw_msg,
                     strip_reasoning=getattr(self.config, "strip_history_reasoning", True),
-                    compact_file_writes=getattr(self.config, "compact_history_file_writes", True),
+                    compact_file_writes=compact_writes_enabled,
                     inline_written=inline_written,
                     is_truncated_empty=is_truncated_empty,
-                    write_compaction_min_chars=getattr(self.config, "write_compaction_min_chars", 4000),
+                    write_compaction_min_chars=write_compact_min,
+                    compact_native_tool_writes=False if native_tool_calls else compact_writes_enabled,
                 )
                 if chars_stripped > 0:
                     self.usage_ledger.record_history_compaction_savings(chars_stripped)
+                assistant_msg_idx = len(self._messages)
                 self._messages.append(history_msg)
                 self.recovery_manager.save_journal(self._messages)
 
@@ -792,6 +1076,22 @@ class ProjectOrchestrator:
                         read_probe_streak=read_probe_streak,
                         checks_passed_idle=checks_passed_idle,
                     )
+                    if not self._phase_transitioned_this_turn:
+                        if (
+                            native_tool_calls
+                            and compact_writes_enabled
+                            and 0 <= assistant_msg_idx < len(self._messages)
+                            and self._messages[assistant_msg_idx].get("role") == "assistant"
+                        ):
+                            post_stripped = compact_assistant_tool_writes_in_place(
+                                self._messages[assistant_msg_idx],
+                                tool_write_outcomes=getattr(self, "_last_turn_write_outcomes", None),
+                                write_compaction_min_chars=write_compact_min,
+                            )
+                            if post_stripped > 0:
+                                chars_stripped += post_stripped
+                                self.usage_ledger.record_history_compaction_savings(post_stripped)
+                        self.recovery_manager.save_journal(self._messages)
                     if self._project_finished:
                         break
                     if self._phase_transitioned_this_turn:
@@ -828,6 +1128,9 @@ class ProjectOrchestrator:
                     post_active = self.phase_manager.get_active_phase()
                     if self._project_finished or post_active.id != tracked_phase_id:
                         boundary_snap = self.adapter.fetch_strata_metrics()
+                        boundary_diag = getattr(self.adapter, "last_metrics_fetch_diagnostic", None)
+                        if isinstance(boundary_diag, dict) and boundary_snap is None:
+                            self.usage_ledger.record_strata_metrics_end(None, metrics_fetch_diagnostic=boundary_diag)
                         self.usage_ledger.end_phase_telemetry(
                             tracked_phase_id,
                             tracked_phase_name,
@@ -850,8 +1153,18 @@ class ProjectOrchestrator:
 
             if self._stop_event.is_set() and not self._project_finished:
                 try:
-                    self.recovery_manager.save_journal(self._messages)
                     active_now = self.phase_manager.get_active_phase()
+                    self.events.emit(
+                        EventType.EXECUTOR_INTERRUPTED,
+                        f"Executor interrupted by stop signal during Phase {active_now.id} ({active_now.name}).",
+                        data={
+                            "phase_id": active_now.id,
+                            "phase_name": active_now.name,
+                            "reason": "stopped_by_user",
+                        },
+                        level="warning",
+                    )
+                    self.recovery_manager.save_journal(self._messages)
                     if plan is not None:
                         self.recovery_manager.save_state(
                             {
@@ -889,11 +1202,15 @@ class ProjectOrchestrator:
                 open_pid = self.usage_ledger.open_phase_telemetry_id
                 if open_pid is not None and self.phase_manager.plan is not None:
                     p_obj = self.phase_manager.plan.get_phase(open_pid)
+                    err_snap = self.adapter.fetch_strata_metrics()
+                    err_diag = getattr(self.adapter, "last_metrics_fetch_diagnostic", None)
+                    if isinstance(err_diag, dict) and err_snap is None:
+                        self.usage_ledger.record_strata_metrics_end(None, metrics_fetch_diagnostic=err_diag)
                     self.usage_ledger.end_phase_telemetry(
                         open_pid,
                         p_obj.name if p_obj else f"Phase {open_pid}",
                         "failed",
-                        self.adapter.fetch_strata_metrics(),
+                        err_snap,
                     )
             except Exception:
                 pass
@@ -902,11 +1219,19 @@ class ProjectOrchestrator:
             raise
         finally:
             try:
+                self.observer_runner.stop()
+            except Exception:
+                pass
+            try:
                 self.laya_supervisor.shutdown()
             except Exception:
                 pass
             self.live_request_manager.stop_watcher()
-            self._running = False
+            with self._get_executor_lifecycle_lock():
+                self._accepting_observer_requests = False
+                self._running = False
+            self._pause_reason = None
+            self._write_runtime_state("finished" if self._project_finished else "stopped")
 
     def run_smoke_test(self) -> Dict[str, Any]:
         inspection = self.adapter.inspect_server()

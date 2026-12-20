@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 
 from lapo import __version__
+from lapo.cli_review import register_review_subparser
 from lapo.config import (
     DEFAULT_API_BASE_URL,
     DEFAULT_API_KEY,
@@ -286,5 +287,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_resume = sub.add_parser("resume", help="Resume an interrupted session cleanly.")
     _add_exec_args(p_resume)
+
+    register_review_subparser(sub)
 
     return parser

@@ -4,16 +4,26 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import math
 import os
 import re
 import socket
 import sys
-import math
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import urlparse
 
+from lapo.mcp.policies import (
+    BUILTIN_MCP_RULE_PRESETS,
+    DEFAULT_MCP_RULE_NAME,
+    McpRuleProfile,
+    McpWorkspaceEntry,
+    list_all_rule_profiles,
+    normalize_identifier,
+    resolve_rule_profile,
+)
 from lapo.models import (
     SUPPORTED_REASONING_EFFORTS,
     atomic_write_json,
@@ -37,6 +47,9 @@ SUPPORTED_TERMINAL_SHELLS = ("auto", "powershell", "cmd", "bash", "zsh")
 SUPPORTED_LOCKED_FILE_POLICIES = ("auto_restore", "warn_only", "quarantine")
 SUPPORTED_BACKUP_UNITS = ("minutes", "hours")
 SUPPORTED_BACKUP_STORAGE_MODES = ("lapo_data", "custom", "workspace")
+SUPPORTED_STATE_STORAGE_MODES = ("lapo_data", "custom", "workspace")
+SUPPORTED_MCP_TRANSPORTS = ("stdio", "streamable-http")
+SUPPORTED_MCP_BIND_MODES = ("loopback", "lan", "custom")
 SUPPORTED_SAMPLING_OVERRIDE_KEYS: Tuple[str, ...] = (
     "top_p",
     "top_k",
@@ -51,6 +64,8 @@ QWEN4_THINKING_SAMPLING_DEFAULTS: Dict[str, Any] = {
     "presence_penalty": 0.0,
     "repetition_penalty": 1.0,
 }
+
+
 def normalize_sampling_overrides(raw: Any) -> Optional[Dict[str, Any]]:
     """Validate optional model-scoped sampling overrides; None or empty dict collapses to None."""
     if raw is None:
@@ -96,6 +111,7 @@ def normalize_sampling_overrides(raw: Any) -> Optional[Dict[str, Any]]:
                 raise ValueError("sampling_overrides['repetition_penalty'] must be > 0.0.")
             cleaned[key] = fv
     return cleaned or None
+
 
 DEFAULT_BACKUP_EXCLUDES: Tuple[str, ...] = (
     ".git",
@@ -143,6 +159,11 @@ def get_lapo_data_dir() -> Path:
 def get_user_settings_path() -> Path:
     """Canonical path for user-wide LAPO preferences (separate from per-project configs)."""
     return get_lapo_data_dir() / "user_settings.json"
+
+
+def get_mcp_registry_path() -> Path:
+    """Canonical path for the shared Multi-Workspace & Custom Rules MCP registry JSON."""
+    return get_lapo_data_dir() / "mcp_registry.json"
 
 
 def compute_workspace_project_id(workspace_dir: Path) -> str:
@@ -194,7 +215,6 @@ def format_token_count(tokens: int) -> str:
     return str(tokens)
 
 
-
 def _sanitize_export_url(raw_url: Optional[str]) -> Optional[str]:
     if raw_url is None:
         return None
@@ -203,15 +223,30 @@ def _sanitize_export_url(raw_url: Optional[str]) -> Optional[str]:
         return text
     try:
         from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
         parts = urlsplit(text)
         netloc = parts.netloc.rsplit("@", 1)[-1] if "@" in parts.netloc else parts.netloc
         sensitive = {
-            "api_key", "apikey", "api-key", "key", "token", "access_token",
-            "auth", "authorization", "secret", "password", "passwd", "x-api-key",
+            "api_key",
+            "apikey",
+            "api-key",
+            "key",
+            "token",
+            "access_token",
+            "auth",
+            "authorization",
+            "secret",
+            "password",
+            "passwd",
+            "x-api-key",
         }
         query = ""
         if parts.query:
-            kept = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k.strip().lower() not in sensitive]
+            kept = [
+                (k, v)
+                for k, v in parse_qsl(parts.query, keep_blank_values=True)
+                if k.strip().lower() not in sensitive
+            ]
             query = urlencode(kept)
         return urlunsplit((parts.scheme, netloc, parts.path, query, ""))
     except Exception:
@@ -317,13 +352,19 @@ LAPO_EXECUTION_PROFILES: Dict[str, Dict[str, Any]] = {
         "verified_on_hardware": True,
         "budget_caution": "High context (256K) with --kv-resident 32768 and --vram-reserve-mib 1024; monitor VRAM/RAM headroom.",
         "strata_flags": [
-            "--max-context", "262144",
-            "--kv", "int8",
-            "--kv-resident", "32768",
-            "--vram-reserve-mib", "1024",
+            "--max-context",
+            "262144",
+            "--kv",
+            "int8",
+            "--kv-resident",
+            "32768",
+            "--vram-reserve-mib",
+            "1024",
             "--mmap-experts",
-            "--spec", "4",
-            "--spec-min-p", "0.5",
+            "--spec",
+            "4",
+            "--spec-min-p",
+            "0.5",
         ],
     },
     "gyro_m_512k": {
@@ -336,14 +377,21 @@ LAPO_EXECUTION_PROFILES: Dict[str, Dict[str, Any]] = {
         "verified_on_hardware": False,
         "budget_caution": "512K YARN context with --mmap-experts; high memory footprint on 12GB VRAM / 32GB RAM systems.",
         "strata_flags": [
-            "--max-context", "524288",
-            "--rope-scaling", "yarn",
-            "--rope-scale", "2",
-            "--kv", "int8",
+            "--max-context",
+            "524288",
+            "--rope-scaling",
+            "yarn",
+            "--rope-scale",
+            "2",
+            "--kv",
+            "int8",
             "--mmap-experts",
-            "--vram-reserve-mib", "512",
-            "--spec", "4",
-            "--spec-min-p", "0.5",
+            "--vram-reserve-mib",
+            "512",
+            "--spec",
+            "4",
+            "--spec-min-p",
+            "0.5",
         ],
     },
     "coder_iq1_m_128k": {
@@ -356,10 +404,14 @@ LAPO_EXECUTION_PROFILES: Dict[str, Dict[str, Any]] = {
         "verified_on_hardware": False,
         "budget_caution": "Experimental 128K context scaling for Coder IQ1_M; verify stability before unattended runs.",
         "strata_flags": [
-            "--max-context", "131072",
-            "--kv", "int8",
-            "--kv-resident", "32768",
-            "--vram-reserve-mib", "1024",
+            "--max-context",
+            "131072",
+            "--kv",
+            "int8",
+            "--kv-resident",
+            "32768",
+            "--vram-reserve-mib",
+            "1024",
             "--resident-experts",
         ],
     },
@@ -373,11 +425,15 @@ LAPO_EXECUTION_PROFILES: Dict[str, Dict[str, Any]] = {
         "verified_on_hardware": True,
         "budget_caution": "Uses --resident-experts at 64K context; verify available VRAM before enabling.",
         "strata_flags": [
-            "--max-context", "65536",
-            "--kv", "k8v4",
+            "--max-context",
+            "65536",
+            "--kv",
+            "k8v4",
             "--resident-experts",
-            "--spec", "4",
-            "--spec-min-p", "0.5",
+            "--spec",
+            "4",
+            "--spec-min-p",
+            "0.5",
         ],
     },
     "coder_iq1_m_64k_mtp_int8": {
@@ -391,12 +447,17 @@ LAPO_EXECUTION_PROFILES: Dict[str, Dict[str, Any]] = {
         "budget_caution": "Ablation profile with --draft mtp and int8 KV at 64K context.",
         "env": {"STRATA_HC_SPLIT": "0"},
         "strata_flags": [
-            "--max-context", "65536",
-            "--kv", "int8",
-            "--draft", "mtp",
+            "--max-context",
+            "65536",
+            "--kv",
+            "int8",
+            "--draft",
+            "mtp",
             "--resident-experts",
-            "--spec", "4",
-            "--spec-min-p", "0.5",
+            "--spec",
+            "4",
+            "--spec-min-p",
+            "0.5",
         ],
     },
 }
@@ -617,14 +678,310 @@ class BackupConfig:
 
 
 @dataclass
+class StateStorageConfig:
+    """
+    Controls where LAPO stores its internal Control Plane state (state.json, journal.json,
+    locks.json, phase_execution_plan.json, reports, logs, and per-file backups).
+
+    Modes:
+    - `lapo_data`: Decoupled outside the workspace under `<LAPO_DATA_DIR>/state/<project_id>/`
+      (auto-uses legacy `<workspace>/.orchestrator/` if it already exists and no external state exists yet).
+    - `custom`: User-chosen directory outside (or isolated from) the workspace.
+    - `workspace`: Legacy in-workspace `<workspace>/.orchestrator/`.
+    """
+
+    storage_mode: str = "lapo_data"  # "lapo_data" | "custom" | "workspace"
+    custom_state_dir: Optional[Path] = None
+
+    def __post_init__(self) -> None:
+        self.storage_mode = str(self.storage_mode or "lapo_data").strip().lower()
+        if self.storage_mode not in SUPPORTED_STATE_STORAGE_MODES:
+            raise ValueError(
+                f"Invalid state_storage.storage_mode '{self.storage_mode}'. "
+                f"Must be one of {SUPPORTED_STATE_STORAGE_MODES}."
+            )
+        if self.custom_state_dir is not None and str(self.custom_state_dir).strip():
+            self.custom_state_dir = Path(self.custom_state_dir).expanduser().resolve()
+        else:
+            self.custom_state_dir = None
+        if self.storage_mode == "custom" and self.custom_state_dir is None:
+            raise ValueError(
+                "state_storage.custom_state_dir is required when state_storage.storage_mode='custom'."
+            )
+
+    def resolve_state_root(self, workspace_dir: Path) -> Path:
+        ws = Path(workspace_dir).expanduser().resolve()
+        if self.storage_mode == "custom" and self.custom_state_dir is not None:
+            return self.custom_state_dir
+        if self.storage_mode == "workspace":
+            return ws / ".orchestrator"
+        external = get_lapo_data_dir() / "state" / compute_workspace_project_id(ws)
+        legacy = ws / ".orchestrator"
+        if not external.exists() and legacy.is_dir():
+            return legacy
+        return external
+
+    def validate_against_workspace(self, workspace_dir: Path) -> Path:
+        ws = Path(workspace_dir).expanduser().resolve()
+        root = self.resolve_state_root(ws).resolve()
+        if root == ws:
+            raise ValueError(
+                "state_storage root cannot be identical to workspace_dir. "
+                "Choose a dedicated subdirectory or external folder."
+            )
+        try:
+            ws.relative_to(root)
+            raise ValueError(
+                f"state_storage root '{root}' cannot be an ancestor directory of workspace_dir '{ws}'."
+            )
+        except ValueError as err:
+            if "cannot be an ancestor" in str(err):
+                raise
+        return root
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "storage_mode": self.storage_mode,
+            "custom_state_dir": str(self.custom_state_dir) if self.custom_state_dir else None,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Optional[Dict[str, Any]]) -> "StateStorageConfig":
+        if not isinstance(data, dict):
+            return cls()
+        raw_custom = data.get("custom_state_dir")
+        return cls(
+            storage_mode=str(data.get("storage_mode", "lapo_data")),
+            custom_state_dir=Path(raw_custom) if raw_custom else None,
+        )
+
+
+@dataclass
+class McpConfig:
+    """
+    Persistent non-secret configuration for the built-in LAPO v1.6.0 MCP Server.
+    Supports Multi-Workspace registration and per-workspace built-in/custom access rules.
+    Auth tokens are NEVER stored here (only held in memory or LAPO_MCP_AUTH_TOKEN).
+    """
+
+    enabled: bool = False
+    transport: str = "streamable-http"  # "stdio" | "streamable-http"
+    bind_mode: str = "loopback"  # "loopback" | "lan" | "custom"
+    host: str = "127.0.0.1"
+    port: int = 8765
+    path: str = "/mcp"
+    allow_checks: bool = False
+    stateless_http: bool = False
+    local_owner_auto_admin: bool = True
+    team_host_mode: bool = False
+    auto_tls: bool = True
+    behind_tls_proxy: bool = False
+    team_llm_egress_policy: str = "local_only"
+    team_invite_ttl_seconds: int = 900
+    team_pull_mirror_enabled: bool = False
+    allowed_hosts: List[str] = field(default_factory=list)
+    allowed_origins: List[str] = field(default_factory=list)
+    allowed_client_ips: List[str] = field(default_factory=list)
+    default_rule: str = DEFAULT_MCP_RULE_NAME
+    workspaces: List[McpWorkspaceEntry] = field(default_factory=list)
+    custom_rules: Dict[str, McpRuleProfile] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.enabled = bool(self.enabled)
+        self.transport = str(self.transport or "streamable-http").strip().lower()
+        if self.transport not in SUPPORTED_MCP_TRANSPORTS:
+            raise ValueError(
+                f"Invalid mcp.transport '{self.transport}'. Must be one of {SUPPORTED_MCP_TRANSPORTS}."
+            )
+        self.bind_mode = str(self.bind_mode or "loopback").strip().lower()
+        if self.bind_mode not in SUPPORTED_MCP_BIND_MODES:
+            raise ValueError(
+                f"Invalid mcp.bind_mode '{self.bind_mode}'. Must be one of {SUPPORTED_MCP_BIND_MODES}."
+            )
+        self.host = str(self.host or "127.0.0.1").strip()
+        if not self.host:
+            self.host = "127.0.0.1"
+        self.port = int(self.port)
+        if not (1024 <= self.port <= 65535):
+            raise ValueError("mcp.port must be an unprivileged TCP port between 1024 and 65535.")
+        norm_path = str(self.path or "/mcp").strip()
+        if not norm_path.startswith("/"):
+            norm_path = "/" + norm_path
+        self.path = norm_path
+        self.allow_checks = bool(self.allow_checks)
+        self.stateless_http = bool(self.stateless_http)
+        self.local_owner_auto_admin = bool(self.local_owner_auto_admin)
+        self.team_host_mode = bool(self.team_host_mode)
+        self.auto_tls = bool(self.auto_tls)
+        self.behind_tls_proxy = bool(self.behind_tls_proxy)
+        egress = str(self.team_llm_egress_policy or "local_only").strip().lower()
+        if egress not in ("local_only", "lan_private", "any"):
+            egress = "local_only"
+        self.team_llm_egress_policy = egress
+        self.team_invite_ttl_seconds = max(60, min(int(self.team_invite_ttl_seconds or 900), 86400))
+        self.team_pull_mirror_enabled = bool(self.team_pull_mirror_enabled)
+        self.allowed_hosts = [str(x).strip() for x in (self.allowed_hosts or []) if str(x).strip()]
+        self.allowed_origins = [str(x).strip() for x in (self.allowed_origins or []) if str(x).strip()]
+        self.allowed_client_ips = [str(x).strip() for x in (self.allowed_client_ips or []) if str(x).strip()]
+
+        # Normalize custom rules (never allow overwriting built-in preset names)
+        norm_rules: Dict[str, McpRuleProfile] = {}
+        for raw_key, raw_val in (self.custom_rules or {}).items():
+            prof = raw_val if isinstance(raw_val, McpRuleProfile) else McpRuleProfile.from_dict(raw_val)
+            key = normalize_identifier(raw_key or prof.name, fallback="custom_rule").lower()
+            if key in BUILTIN_MCP_RULE_PRESETS:
+                continue
+            prof.name = key
+            prof.builtin = False
+            norm_rules[key] = prof
+        self.custom_rules = norm_rules
+
+        # Validate default rule
+        self.default_rule = normalize_identifier(
+            self.default_rule or DEFAULT_MCP_RULE_NAME, fallback=DEFAULT_MCP_RULE_NAME
+        ).lower()
+        resolve_rule_profile(self.default_rule, self.custom_rules)
+
+        # Normalize and validate registered workspaces
+        norm_ws: List[McpWorkspaceEntry] = []
+        seen_aliases = set()
+        default_seen = False
+        for item in self.workspaces or []:
+            entry = item if isinstance(item, McpWorkspaceEntry) else McpWorkspaceEntry.from_dict(item)
+            if entry.alias in seen_aliases:
+                raise ValueError(f"Duplicate MCP workspace alias '{entry.alias}'.")
+            seen_aliases.add(entry.alias)
+            resolve_rule_profile(entry.rule_name, self.custom_rules)
+            if entry.is_default:
+                if default_seen:
+                    entry.is_default = False
+                else:
+                    default_seen = True
+            norm_ws.append(entry)
+        self.workspaces = norm_ws
+
+    def all_rules(self) -> Dict[str, McpRuleProfile]:
+        return list_all_rule_profiles(self.custom_rules)
+
+    def resolve_rule(self, rule_name: str, *, fallback_read_only: bool = False) -> McpRuleProfile:
+        return resolve_rule_profile(rule_name, self.custom_rules, fallback_read_only=fallback_read_only)
+
+    def to_safe_dict(self) -> Dict[str, Any]:
+        return {
+            "enabled": self.enabled,
+            "transport": self.transport,
+            "bind_mode": self.bind_mode,
+            "host": self.host,
+            "port": self.port,
+            "path": self.path,
+            "allow_checks": self.allow_checks,
+            "stateless_http": self.stateless_http,
+            "local_owner_auto_admin": self.local_owner_auto_admin,
+            "team_host_mode": self.team_host_mode,
+            "auto_tls": self.auto_tls,
+            "behind_tls_proxy": self.behind_tls_proxy,
+            "team_llm_egress_policy": self.team_llm_egress_policy,
+            "team_invite_ttl_seconds": self.team_invite_ttl_seconds,
+            "team_pull_mirror_enabled": self.team_pull_mirror_enabled,
+            "allowed_hosts": list(self.allowed_hosts),
+            "allowed_origins": list(self.allowed_origins),
+            "allowed_client_ips": list(self.allowed_client_ips),
+            "default_rule": self.default_rule,
+            "workspaces": [w.to_dict() for w in self.workspaces],
+            "custom_rules": {k: v.to_dict() for k, v in self.custom_rules.items()},
+        }
+
+    @classmethod
+    def from_dict(cls, data: Optional[Dict[str, Any]]) -> "McpConfig":
+        if not isinstance(data, dict):
+            return cls()
+        raw_rules = data.get("custom_rules")
+        parsed_rules: Dict[str, McpRuleProfile] = {}
+        if isinstance(raw_rules, dict):
+            for k, v in raw_rules.items():
+                try:
+                    prof = v if isinstance(v, McpRuleProfile) else McpRuleProfile.from_dict(v)
+                    parsed_rules[str(k)] = prof
+                except Exception:
+                    continue
+        raw_ws = data.get("workspaces")
+        parsed_ws: List[McpWorkspaceEntry] = []
+        if isinstance(raw_ws, list):
+            for item in raw_ws:
+                try:
+                    entry = item if isinstance(item, McpWorkspaceEntry) else McpWorkspaceEntry.from_dict(item)
+                    parsed_ws.append(entry)
+                except Exception:
+                    continue
+        raw_def_rule = str(data.get("default_rule") or DEFAULT_MCP_RULE_NAME)
+        if raw_def_rule not in BUILTIN_MCP_RULE_PRESETS and raw_def_rule not in parsed_rules:
+            raw_def_rule = DEFAULT_MCP_RULE_NAME
+        return cls(
+            enabled=bool(data.get("enabled", False)),
+            transport=str(data.get("transport", "streamable-http")),
+            bind_mode=str(data.get("bind_mode", "loopback")),
+            host=str(data.get("host", "127.0.0.1")),
+            port=int(data.get("port", 8765)),
+            path=str(data.get("path", "/mcp")),
+            allow_checks=bool(data.get("allow_checks", False)),
+            stateless_http=bool(data.get("stateless_http", False)),
+            local_owner_auto_admin=bool(data.get("local_owner_auto_admin", True)),
+            team_host_mode=bool(data.get("team_host_mode", False)),
+            auto_tls=bool(data.get("auto_tls", True)),
+            behind_tls_proxy=bool(data.get("behind_tls_proxy", False)),
+            team_llm_egress_policy=str(data.get("team_llm_egress_policy", "local_only")),
+            team_invite_ttl_seconds=int(data.get("team_invite_ttl_seconds", 900)),
+            team_pull_mirror_enabled=bool(data.get("team_pull_mirror_enabled", False)),
+            allowed_hosts=list(data.get("allowed_hosts") or []),
+            allowed_origins=list(data.get("allowed_origins") or []),
+            allowed_client_ips=list(data.get("allowed_client_ips") or []),
+            default_rule=raw_def_rule,
+            workspaces=parsed_ws,
+            custom_rules=parsed_rules,
+        )
+
+
+def sanitize_review_policy_dict(raw: Any) -> Optional[Dict[str, Any]]:
+    """
+    Deep-copy a `multi_agent_review` policy dict while stripping any accidental secret keys
+    (e.g. `api_key`, `token`, `secret`, `password`) so exported configs and UserSettings stay secret-free.
+    """
+    if not isinstance(raw, dict):
+        return None
+    src = raw.get("multi_agent_review") if isinstance(raw.get("multi_agent_review"), dict) else raw
+    if not isinstance(src, dict) or not src:
+        return None
+    forbidden_keys = {"api_key", "apikey", "secret", "token", "access_token", "password", "authorization"}
+
+    def _clean(obj: Any) -> Any:
+        if isinstance(obj, dict):
+            return {
+                str(k): _clean(v)
+                for k, v in obj.items()
+                if str(k).strip().lower() not in forbidden_keys
+            }
+        if isinstance(obj, list):
+            return [_clean(item) for item in obj]
+        if isinstance(obj, (str, int, float, bool)) or obj is None:
+            return obj
+        return str(obj)
+
+    cleaned = _clean(src)
+    return cleaned if isinstance(cleaned, dict) and cleaned else None
+
+
+@dataclass
 class UserSettings:
     """
-    User-wide preferences (UI theme, font, default endpoint/proxy, default terminal & backup
-    policies). Strictly separated from per-project settings and never persists secrets/API keys.
+    User-wide preferences (UI theme, font, default endpoint/proxy, default terminal, backup,
+    state storage, MCP & multi-agent review policies). Strictly separated from per-project settings
+    and never persists secrets/API keys/tokens.
     """
 
     theme: str = "dark"
     font_size: int = 10
+    ui_font_size: int = 10
+    dark_gold_borders: bool = True
     last_api_url: str = DEFAULT_API_BASE_URL
     last_workspace: str = ""
     last_skills: str = ""
@@ -634,22 +991,30 @@ class UserSettings:
     default_terminal: TerminalConfig = field(default_factory=TerminalConfig)
     default_backup: BackupConfig = field(default_factory=BackupConfig)
     default_laya: LayaConfig = field(default_factory=LayaConfig)
+    default_state_storage: StateStorageConfig = field(default_factory=StateStorageConfig)
+    default_mcp: McpConfig = field(default_factory=McpConfig)
+    default_review_policy: Optional[Dict[str, Any]] = None
 
     def __post_init__(self) -> None:
         self.theme = "light" if str(self.theme).strip().lower() == "light" else "dark"
         self.font_size = max(8, min(24, int(self.font_size)))
+        self.ui_font_size = max(8, min(16, int(self.ui_font_size)))
+        self.dark_gold_borders = bool(self.dark_gold_borders)
         self.last_api_url = normalize_api_base_url(self.last_api_url or DEFAULT_API_BASE_URL)
         self.last_workspace = str(self.last_workspace or "").strip()
         self.last_skills = str(self.last_skills or "").strip()
         self.last_primary_proxy = normalize_proxy_url(self.last_primary_proxy)
         self.last_fallback_proxy = normalize_proxy_url(self.last_fallback_proxy)
         self.last_route_api_via_proxy = bool(self.last_route_api_via_proxy)
+        self.default_review_policy = sanitize_review_policy_dict(self.default_review_policy)
 
     def to_safe_dict(self) -> Dict[str, Any]:
-        return {
+        out: Dict[str, Any] = {
             "schema_version": 1,
             "theme": self.theme,
             "font_size": self.font_size,
+            "ui_font_size": self.ui_font_size,
+            "dark_gold_borders": self.dark_gold_borders,
             "last_api_url": self.last_api_url,
             "last_workspace": self.last_workspace,
             "last_skills": self.last_skills,
@@ -659,7 +1024,13 @@ class UserSettings:
             "default_terminal": self.default_terminal.to_dict(),
             "default_backup": self.default_backup.to_dict(),
             "default_laya": self.default_laya.to_safe_dict(),
+            "default_state_storage": self.default_state_storage.to_dict(),
+            "default_mcp": self.default_mcp.to_safe_dict(),
         }
+        clean_rev = sanitize_review_policy_dict(self.default_review_policy)
+        if clean_rev:
+            out["default_review_policy"] = clean_rev
+        return out
 
     @classmethod
     def from_dict(cls, data: Optional[Dict[str, Any]]) -> "UserSettings":
@@ -678,9 +1049,19 @@ class UserSettings:
             laya = LayaConfig.from_dict(data.get("default_laya"))
         except ValueError:
             laya = LayaConfig()
+        try:
+            state_st = StateStorageConfig.from_dict(data.get("default_state_storage"))
+        except ValueError:
+            state_st = StateStorageConfig()
+        try:
+            mcp_cfg = McpConfig.from_dict(data.get("default_mcp"))
+        except ValueError:
+            mcp_cfg = McpConfig()
         return cls(
             theme=str(data.get("theme", "dark")),
             font_size=int(data.get("font_size", 10)),
+            ui_font_size=int(data.get("ui_font_size", 10)),
+            dark_gold_borders=bool(data.get("dark_gold_borders", True)),
             last_api_url=str(data.get("last_api_url") or DEFAULT_API_BASE_URL),
             last_workspace=str(data.get("last_workspace") or ""),
             last_skills=str(data.get("last_skills") or ""),
@@ -690,6 +1071,9 @@ class UserSettings:
             default_terminal=term,
             default_backup=bkp,
             default_laya=laya,
+            default_state_storage=state_st,
+            default_mcp=mcp_cfg,
+            default_review_policy=sanitize_review_policy_dict(data.get("default_review_policy")),
         )
 
 
@@ -717,7 +1101,7 @@ def save_user_settings(settings: UserSettings, path: Optional[Path] = None) -> P
     safe = {
         k: v
         for k, v in settings.to_safe_dict().items()
-        if "key" not in k.lower() and "secret" not in k.lower()
+        if "key" not in k.lower() and "secret" not in k.lower() and "token" not in k.lower()
     }
     atomic_write_json(target, safe)
     return target
@@ -788,10 +1172,12 @@ class RuntimeConfig:
     max_file_size_bytes: int = 5 * 1024 * 1024  # 5 MB
     live_request_poll_s: float = 1.0
 
-    # v1.3.0 structured Terminal & Backup/Rollback policies (shared GUI/CLI source of truth)
+    # v1.3.0+ structured Terminal, Backup/Rollback, Laya & v1.6.0 State/MCP policies
     terminal: TerminalConfig = field(default_factory=TerminalConfig)
     backup: BackupConfig = field(default_factory=BackupConfig)
     laya: LayaConfig = field(default_factory=LayaConfig)
+    state_storage: StateStorageConfig = field(default_factory=StateStorageConfig)
+    mcp: McpConfig = field(default_factory=McpConfig)
 
     def __post_init__(self) -> None:
         self.workspace_dir = Path(self.workspace_dir).expanduser().resolve()
@@ -816,6 +1202,13 @@ class RuntimeConfig:
             self.backup = BackupConfig.from_dict(self.backup)
         if isinstance(self.laya, dict):
             self.laya = LayaConfig.from_dict(self.laya)
+        if isinstance(self.state_storage, dict):
+            self.state_storage = StateStorageConfig.from_dict(self.state_storage)
+        if isinstance(self.mcp, dict):
+            self.mcp = McpConfig.from_dict(self.mcp)
+
+        # Enforce strict boundary between State Root and Workspace Root
+        self.state_storage.validate_against_workspace(self.workspace_dir)
 
         # Keep legacy boolean flag synchronized with structured terminal.locked_file_policy
         if not self.auto_restore_locked_on_terminal and self.terminal.locked_file_policy == "auto_restore":
@@ -872,7 +1265,11 @@ class RuntimeConfig:
 
     @property
     def orchestrator_dir(self) -> Path:
-        return self.workspace_dir / ".orchestrator"
+        return self.state_storage.resolve_state_root(self.workspace_dir)
+
+    @property
+    def workspace_meta_file(self) -> Path:
+        return self.orchestrator_dir / "workspace_meta.json"
 
     @property
     def project_settings_file(self) -> Path:
@@ -929,6 +1326,7 @@ class RuntimeConfig:
         return self.orchestrator_dir / "logs"
 
     def ensure_orchestrator_dirs(self) -> None:
+        self.state_storage.validate_against_workspace(self.workspace_dir)
         for d in (
             self.workspace_dir,
             self.orchestrator_dir,
@@ -938,19 +1336,44 @@ class RuntimeConfig:
             self.logs_dir,
         ):
             d.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(
+            self.workspace_meta_file,
+            {
+                "schema_version": 1,
+                "project_id": compute_workspace_project_id(self.workspace_dir),
+                "workspace_dir": str(self.workspace_dir),
+                "state_dir": str(self.orchestrator_dir),
+                "storage_mode": self.state_storage.storage_mode,
+                "updated_utc": datetime.now(timezone.utc).isoformat(),
+            },
+        )
 
     def save_project_settings(self) -> Path:
-        """Persist per-project configuration (without secrets) into `.orchestrator/project_settings.json`."""
+        """Persist per-project configuration (without secrets) into `<state_root>/project_settings.json`."""
         self.orchestrator_dir.mkdir(parents=True, exist_ok=True)
         atomic_write_json(self.project_settings_file, self.to_safe_dict())
         return self.project_settings_file
 
     @staticmethod
-    def load_project_settings(workspace_dir: Path) -> Optional[Dict[str, Any]]:
-        """Read saved `.orchestrator/project_settings.json` for a workspace if present."""
-        path = Path(workspace_dir).expanduser().resolve() / ".orchestrator" / "project_settings.json"
-        raw = read_json_safe(path)
-        return raw if isinstance(raw, dict) else None
+    def load_project_settings(
+        workspace_dir: Path,
+        state_storage: Optional[StateStorageConfig] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Read saved `project_settings.json` from resolved State Root, falling back to legacy `.orchestrator`."""
+        ws = Path(workspace_dir).expanduser().resolve()
+        candidates: List[Path] = []
+        if state_storage is not None:
+            candidates.append(state_storage.resolve_state_root(ws) / "project_settings.json")
+        else:
+            candidates.append(
+                get_lapo_data_dir() / "state" / compute_workspace_project_id(ws) / "project_settings.json"
+            )
+            candidates.append(ws / ".orchestrator" / "project_settings.json")
+        for path in candidates:
+            raw = read_json_safe(path)
+            if isinstance(raw, dict):
+                return raw
+        return None
 
     def to_safe_dict(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {
@@ -997,6 +1420,8 @@ class RuntimeConfig:
             "allowed_commands": list(self.allowed_commands),
             "terminal": self.terminal.to_dict(),
             "backup": self.backup.to_dict(),
+            "state_storage": self.state_storage.to_dict(),
+            "mcp": self.mcp.to_safe_dict(),
         }
         # Only emit opt-in Qwen4 compatibility fields when explicitly enabled/configured
         # so existing configurations with no Qwen4 override serialize identically.
@@ -1049,6 +1474,18 @@ class RuntimeConfig:
             laya_raw
             if isinstance(laya_raw, LayaConfig)
             else LayaConfig.from_dict(laya_raw if isinstance(laya_raw, dict) else None)
+        )
+        state_raw = data.get("state_storage")
+        state_cfg = (
+            state_raw
+            if isinstance(state_raw, StateStorageConfig)
+            else StateStorageConfig.from_dict(state_raw if isinstance(state_raw, dict) else None)
+        )
+        mcp_raw = data.get("mcp")
+        mcp_cfg = (
+            mcp_raw
+            if isinstance(mcp_raw, McpConfig)
+            else McpConfig.from_dict(mcp_raw if isinstance(mcp_raw, dict) else None)
         )
 
         return cls(
@@ -1115,4 +1552,6 @@ class RuntimeConfig:
             terminal=terminal,
             backup=backup,
             laya=laya_cfg,
+            state_storage=state_cfg,
+            mcp=mcp_cfg,
         )

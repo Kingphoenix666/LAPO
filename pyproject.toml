@@ -4,13 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "local-ai-project-orchestrator"
-version = "1.5.1"
-description = "Local AI Project Orchestrator (LAPO) â€” Multi-phase supervisory execution engine for local LLMs (Strata & OpenAI-compatible APIs)."
+version = "1.6.0"
+description = "Local AI Project Orchestrator (LAPO) — Multi-phase supervisory execution engine for local LLMs (Strata & OpenAI-compatible APIs)."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "requests>=2.31.0",
     "jsonschema>=4.20.0",
+    "cryptography>=42.0.0",
 ]
 keywords = ["llm", "orchestrator", "strata", "local-ai", "agent", "autonomous", "openai-compatible"]
 classifiers = [
@@ -39,4 +40,4 @@ include = ["lapo*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-norecursedirs = ["release", "build", "dist", ".git"]
+norecursedirs = ["release", "build", "dist", ".git", "vscode-extension"]

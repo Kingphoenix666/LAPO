@@ -7,10 +7,14 @@ Features: bottom-aware auto-scroll, preserved reading position, Ctrl+Wheel font 
 right-click menu, Copy/Select All, and safe middle-mouse handling on Linux.
 """
 from __future__ import annotations
+from datetime import datetime
+import re
 import tkinter as tk
 from tkinter import ttk
 from typing import Callable, Optional
 from lapo.ui.theme_manager import ThemeManager
+
+_LOCAL_TS_PREFIX_RE = re.compile(r"^\[\d{2}:\d{2}:\d{2}\]\s")
 class BoundedStreamPane(ttk.Frame):
     """Read-only scrollable text monitor with bounded line retention and bottom-aware auto-scroll."""
     def __init__(
@@ -177,9 +181,13 @@ class ActivityMonitor(ttk.LabelFrame):
         self.thinking_pane.apply_theme()
         self.output_pane.apply_theme()
     def append_activity(self, line: str, level: str = "info") -> None:
-        if not line.endswith("\n"):
-            line += "\n"
-        self.activity_pane.append(line, tag=level)
+        text = str(line or "")
+        if text.strip() and not _LOCAL_TS_PREFIX_RE.match(text):
+            ts = datetime.now().strftime("%H:%M:%S")
+            text = f"[{ts}] {text}"
+        if not text.endswith("\n"):
+            text += "\n"
+        self.activity_pane.append(text, tag=level)
     def append_thinking(self, delta: str) -> None:
         self.thinking_pane.append(delta)
     def append_output(self, delta: str) -> None:

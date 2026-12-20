@@ -33,6 +33,8 @@ from lapo.tools.tool_schemas import (
     SHRINK_GUARD_MAX_DROP_RATIO,
     SHRINK_GUARD_MIN_EXISTING_BYTES,
     TOOLS_SCHEMA,
+    is_ignored_dir_name,
+    is_sensitive_file_name,
 )
 from lapo.tools.vision_tools import VisionTools
 from lapo.tools.workspace_security import (
@@ -40,6 +42,7 @@ from lapo.tools.workspace_security import (
     check_no_symlink_escape,
     effective_locked_file_policy,
     is_inside_snapshot_backup_root,
+    is_inside_state_root,
     is_placeholder_file,
     quarantine_mutated_file,
     resolve_readonly_terminal_log,
@@ -65,6 +68,8 @@ __all__ = [
     "TOOLS_SCHEMA",
     "VisionTools",
     "WorkspaceTools",
+    "is_ignored_dir_name",
+    "is_sensitive_file_name",
 ]
 
 
@@ -98,6 +103,7 @@ class WorkspaceTools:
         get_active_phase_mode: Optional[Callable[[], str]] = None,
         get_active_report_paths: Optional[Callable[[], List[str]]] = None,
         on_audit_violation: Optional[Callable[[Dict[str, Any]], None]] = None,
+        activity_journal: Optional[Any] = None,
     ) -> None:
         self.config = config
         self.workspace_root = config.workspace_dir.resolve()
@@ -105,6 +111,7 @@ class WorkspaceTools:
         self.lock_manager = lock_manager
         self.verification_manager = verification_manager
         self.events = event_bus or EventBus()
+        self.activity_journal = activity_journal
 
         self._get_active_phase_id = get_active_phase_id or (lambda: 1)
         self._get_active_verification_commands = get_active_verification_commands or (lambda: [])
@@ -141,6 +148,9 @@ class WorkspaceTools:
     # ------------------------------------------------------------------
     def _is_inside_snapshot_backup_root(self, resolved: Path) -> bool:
         return is_inside_snapshot_backup_root(self.config, resolved)
+
+    def _is_inside_state_root(self, resolved: Path) -> bool:
+        return is_inside_state_root(self.config, resolved)
 
     def _check_no_symlink_escape(self, base: Path, candidate: Path) -> None:
         check_no_symlink_escape(base, candidate)
@@ -274,14 +284,18 @@ class WorkspaceTools:
             return json.dumps({"error": f"Not a directory: {rel_posix}"})
         entries = []
         for p in sorted(target.iterdir()):
+            is_dir = p.is_dir()
+            resolved_p = p.resolve()
             if (
-                p.name in IGNORED_DIR_NAMES
+                (is_dir and is_ignored_dir_name(p.name))
+                or (not is_dir and is_sensitive_file_name(p.name))
                 or p.name == "user_request.json"
                 or p.name.startswith("readed_user_request_")
-                or self._is_inside_snapshot_backup_root(p.resolve())
+                or self._is_inside_snapshot_backup_root(resolved_p)
+                or self._is_inside_state_root(resolved_p)
             ):
                 continue
-            entries.append(f"{p.name}/" if p.is_dir() else p.name)
+            entries.append(f"{p.name}/" if is_dir else p.name)
         return json.dumps({"path": rel_posix, "entries": entries}, ensure_ascii=False)
 
     def _handle_read_file(self, args: Dict[str, Any]) -> str:
@@ -345,11 +359,14 @@ class WorkspaceTools:
 
         def _scan_file(fpath: Path) -> bool:
             try:
-                if self._is_inside_snapshot_backup_root(fpath.resolve()):
+                if is_sensitive_file_name(fpath.name):
+                    return False
+                resolved_f = fpath.resolve()
+                if self._is_inside_snapshot_backup_root(resolved_f) or self._is_inside_state_root(resolved_f):
                     return False
                 if fpath.stat().st_size > self.config.max_file_size_bytes:
                     return False
-                rel = fpath.resolve().relative_to(self.workspace_root).as_posix()
+                rel = resolved_f.relative_to(self.workspace_root).as_posix()
                 text = fpath.read_text(encoding="utf-8", errors="ignore")
                 for idx, line in enumerate(text.splitlines(), 1):
                     hit = bool(compiled.search(line)) if compiled else (query in line)
@@ -387,11 +404,16 @@ class WorkspaceTools:
             dirnames[:] = [
                 d
                 for d in sorted(dirnames)
-                if d not in IGNORED_DIR_NAMES
+                if not is_ignored_dir_name(d)
                 and not self._is_inside_snapshot_backup_root((root_path / d).resolve())
+                and not self._is_inside_state_root((root_path / d).resolve())
             ]
             for fname in sorted(filenames):
-                if fname == "user_request.json" or fname.startswith("readed_user_request_"):
+                if (
+                    fname == "user_request.json"
+                    or fname.startswith("readed_user_request_")
+                    or is_sensitive_file_name(fname)
+                ):
                     continue
                 if _scan_file(root_path / fname):
                     return _format_result(True)

@@ -37,8 +37,8 @@ class RecoveryInspection:
 class RecoveryManager:
     """
     Manages atomic persistence of `state.json` and `journal.json`, verifies plan identity
-    and incomplete restore journals before resuming, and safely archives old `.orchestrator/`
-    runs on fresh start.
+    and incomplete restore journals before resuming, and safely archives old orchestrator
+    state directories on fresh start without polluting the workspace.
     """
 
     def __init__(self, config: RuntimeConfig) -> None:
@@ -71,7 +71,64 @@ class RecoveryManager:
         ):
             cleaned.pop()
 
+        # Reconcile unresolved trailing assistant tool_calls interrupted before tool_result
+        cleaned = self._reconcile_unresolved_tool_calls(cleaned)
         return cleaned if len(cleaned) >= 2 else None
+
+    @staticmethod
+    def _reconcile_unresolved_tool_calls(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """
+        If an abrupt interruption saved an assistant message with `tool_calls` before all
+        corresponding `role: "tool"` results were persisted, append explicit non-completed
+        tool results so resume never silently treats pending calls as completed or breaks
+        tool-call message ordering.
+        """
+        if not messages:
+            return messages
+        idx = len(messages) - 1
+        seen_tool_ids: set[str] = set()
+        while idx >= 0 and isinstance(messages[idx], dict) and messages[idx].get("role") == "tool":
+            tid = str(messages[idx].get("tool_call_id") or "").strip()
+            if tid:
+                seen_tool_ids.add(tid)
+            idx -= 1
+        if idx < 0 or not isinstance(messages[idx], dict):
+            return messages
+        tail_assistant = messages[idx]
+        if tail_assistant.get("role") != "assistant":
+            return messages
+        tool_calls = tail_assistant.get("tool_calls")
+        if not isinstance(tool_calls, list) or not tool_calls:
+            return messages
+        import json as _json
+
+        out = list(messages)
+        for pos, tc in enumerate(tool_calls):
+            if not isinstance(tc, dict):
+                continue
+            tc_id = str(tc.get("id") or f"interrupted_call_{pos}").strip()
+            if tc_id in seen_tool_ids:
+                continue
+            fn_name = str(((tc.get("function") or {}).get("name")) or "unknown_tool")
+            out.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": tc_id,
+                    "name": fn_name,
+                    "content": _json.dumps(
+                        {
+                            "status": "interrupted_before_result",
+                            "completed": False,
+                            "error": (
+                                f"LAPO session was interrupted before `{fn_name}` finished. "
+                                "Do NOT assume this tool call succeeded; inspect workspace state before retrying."
+                            ),
+                        },
+                        ensure_ascii=False,
+                    ),
+                }
+            )
+        return out
 
     def inspect_incomplete_restore(self) -> Optional[Dict[str, Any]]:
         journal_path = self.config.orchestrator_dir / RESTORE_JOURNAL_FILENAME
@@ -156,15 +213,17 @@ class RecoveryManager:
         )
 
     def archive_previous_session(self) -> Optional[Path]:
-        """Archive an old `.orchestrator/` directory cleanly before starting a fresh run."""
+        """Archive an old orchestrator state directory cleanly without polluting the workspace."""
         orch_dir = self.config.orchestrator_dir
         if not orch_dir.is_dir():
             return None
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        archive_path = self.config.workspace_dir / f".orchestrator_archive_{stamp}"
+        archive_parent = orch_dir.parent
+        base_name = f"{orch_dir.name}_archive_{stamp}"
+        archive_path = archive_parent / base_name
         counter = 1
         while archive_path.exists():
-            archive_path = self.config.workspace_dir / f".orchestrator_archive_{stamp}_{counter}"
+            archive_path = archive_parent / f"{base_name}_{counter}"
             counter += 1
         shutil.move(str(orch_dir), str(archive_path))
         return archive_path

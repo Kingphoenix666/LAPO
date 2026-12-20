@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "module": "CommonJS",
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "outDir": "out-test",
+    "rootDir": ".",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "resolveJsonModule": true
+  },
+  "include": [
+    "src/models/**/*.ts",
+    "src/security/redaction.ts",
+    "src/connection/**/*.ts",
+    "src/views/webviewValidation.ts",
+    "test/unit/**/*.ts"
+  ],
+  "exclude": ["node_modules", "dist", "out"]
+}

@@ -3,6 +3,7 @@ defensive JSON metrics normalization, and read-only `strata scan` parsing.
 """
 from __future__ import annotations
 import json
+import math
 import re
 from typing import Any, Dict, List, Optional, Tuple
 from lapo.models import (
@@ -163,9 +164,14 @@ def _detect_engine_family(
             if props.get(k) is not None:
                 candidates.append((f"/props.{k}", props.get(k)))
     if isinstance(model_obj, dict):
-        for k in ("engine_family", "engine", "engine_path", "family", "model_family", "architecture", "dialect"):
+        for k in ("engine_family", "engine_name", "engine", "engine_path", "family", "model_family", "architecture", "dialect"):
             if model_obj.get(k) is not None:
                 candidates.append((f"/v1/models.{k}", model_obj.get(k)))
+        model_meta = model_obj.get("meta") if isinstance(model_obj.get("meta"), dict) else model_obj.get("metadata")
+        if isinstance(model_meta, dict):
+            for k in ("engine_family", "engine_name", "engine", "engine_path", "family", "model_family", "architecture", "dialect"):
+                if model_meta.get(k) is not None:
+                    candidates.append((f"/v1/models.meta.{k}", model_meta.get(k)))
     if isinstance(metrics, dict) and isinstance(metrics.get("engine"), dict):
         eng = metrics["engine"]
         for k in ("family", "engine_family", "name", "engine", "dialect"):
@@ -541,10 +547,21 @@ def inspect_runtime_capabilities(
                     src_label,
                 )
                 break
-    # Runtime observations from `/metrics` (only positive runtime evidence, never guesses)
+    # Runtime observations from /metrics (only positive runtime evidence, never guesses).
     if isinstance(metrics, dict):
-        rc.set_capability("metrics_json", CAPABILITY_SUPPORTED, "/metrics")
-        eng = metrics.get("engine") if isinstance(metrics.get("engine"), dict) else {}
+        is_prometheus = str(metrics.get("_format") or "").lower() == "prometheus"
+        metrics_endpoint = "/metrics"
+        if isinstance(metrics_fetch_diagnostic, dict):
+            raw_ep = str(metrics_fetch_diagnostic.get("endpoint") or "").strip()
+            if raw_ep.startswith("/"):
+                metrics_endpoint = raw_ep.split("?", 1)[0]
+        if is_prometheus:
+            rc.set_capability("metrics_prometheus", CAPABILITY_SUPPORTED, metrics_endpoint)
+            runtime_metrics = normalize_strata_metrics(metrics)
+        else:
+            rc.set_capability("metrics_json", CAPABILITY_SUPPORTED, metrics_endpoint)
+            runtime_metrics = metrics
+        eng = runtime_metrics.get("engine") if isinstance(runtime_metrics.get("engine"), dict) else {}
         if rc.get_capability("drafting") == CAPABILITY_UNKNOWN:
             raw_draft = eng.get("drafting") or eng.get("drafter")
             if isinstance(raw_draft, str) and raw_draft.strip():
@@ -563,17 +580,22 @@ def inspect_runtime_capabilities(
                     "/metrics.engine",
                 )
         if rc.get_capability("batch") == CAPABILITY_UNKNOWN:
-            live = metrics.get("live") if isinstance(metrics.get("live"), dict) else {}
+            live = runtime_metrics.get("live") if isinstance(runtime_metrics.get("live"), dict) else {}
             slots = live.get("slots")
             if isinstance(slots, list) and len(slots) > 1:
                 rc.set_capability("batch", CAPABILITY_SUPPORTED, "/metrics.live.slots")
     elif metrics_checked:
         if is_confirmed_metrics_unsupported(metrics_fetch_diagnostic):
             rc.set_capability("metrics_json", CAPABILITY_UNSUPPORTED, "/metrics")
-    # Compact observed runtime state summary (not raw secrets)
+    # Compact observed runtime state summary (not raw secrets).
     obs: Dict[str, Any] = {}
-    if isinstance(metrics, dict) and isinstance(metrics.get("engine"), dict):
-        eng = metrics["engine"]
+    if isinstance(metrics, dict):
+        runtime_metrics = (
+            normalize_strata_metrics(metrics)
+            if str(metrics.get("_format") or "").lower() == "prometheus"
+            else metrics
+        )
+        eng = runtime_metrics.get("engine") if isinstance(runtime_metrics.get("engine"), dict) else {}
         for k in ("drafting", "drafter", "loop", "loop_enabled", "loop_passes", "kv_type", "max_context"):
             if k in eng and eng[k] is not None:
                 obs[k] = eng[k]
@@ -602,7 +624,7 @@ def normalize_strata_metrics(
     """
     Defensively normalize official Strata and Strata-HotRod (`looper.v2` and older) `/metrics` JSON.
     Rules:
-    - Non-dict / Prometheus text inputs return None safely.
+    - Non-dict / unparsed text inputs return None safely; bounded Prometheus dictionaries are normalized.
     - Absent fields remain None / omitted, NEVER fabricated as 0.
     - Never persists full `timeline` arrays, full `residency` maps, or any request prompt/output/headers.
     """
@@ -614,32 +636,46 @@ def normalize_strata_metrics(
     engine_out: Dict[str, Any] = {}
     raw_eng = raw.get("engine")
     if isinstance(raw_eng, dict):
-        for src_k, dst_k in (
-            ("model", "model"),
-            ("model_id", "model"),
-            ("family", "engine_family"),
-            ("engine_family", "engine_family"),
-            ("version", "engine_version"),
-            ("build", "engine_build"),
-            ("max_context", "max_context"),
-            ("n_ctx", "max_context"),
-            ("drafting", "drafting"),
-            ("drafter", "drafting"),
-            ("kv_type", "kv_type"),
-            ("kv", "kv_type"),
-            ("expert_slots", "expert_slots"),
-            ("experts_total", "experts_total"),
-            ("experts", "experts_total"),
-            ("resident_experts", "resident_experts"),
-            ("expert_cache_mib", "expert_cache_mib"),
-            ("cache_mb", "expert_cache_mb"),
-            ("loop", "loop"),
-            ("loop_enabled", "loop_enabled"),
-            ("loop_passes", "loop_passes"),
-            ("batch_size", "batch_size"),
-        ):
-            if src_k in raw_eng and raw_eng[src_k] is not None and dst_k not in engine_out:
-                engine_out[dst_k] = raw_eng[src_k]
+        if isinstance(raw_eng, dict):
+            if "engine_family" not in engine_out:
+                ef = _as_str_or_none(raw_eng.get("engine_family")) or _as_str_or_none(raw_eng.get("family"))
+                if ef:
+                    engine_out["engine_family"] = ef
+            if "engine_version" not in engine_out:
+                ev = _as_str_or_none(raw_eng.get("engine_version")) or _as_str_or_none(raw_eng.get("version"))
+                if ev:
+                    engine_out["engine_version"] = ev
+            if "engine_build" not in engine_out:
+                eb = _as_str_or_none(raw_eng.get("engine_build")) or _as_str_or_none(raw_eng.get("build"))
+                if eb:
+                    engine_out["engine_build"] = eb
+            if "max_context" not in engine_out:
+                mc = _as_int_or_none(raw_eng.get("max_context")) or _as_int_or_none(raw_eng.get("n_ctx"))
+                if mc is not None and mc > 0:
+                    engine_out["max_context"] = mc
+            for src_k, dst_k in (
+                ("model", "model"),
+                ("model_id", "model"),
+                ("drafting", "drafting"),
+                ("drafter", "drafting"),
+                ("kv_type", "kv_type"),
+                ("kv", "kv_type"),
+                ("expert_slots", "expert_slots"),
+                ("experts_total", "experts_total"),
+                ("experts", "experts_total"),
+                ("resident_experts", "resident_experts"),
+                ("expert_cache_mib", "expert_cache_mib"),
+                ("cache_mb", "expert_cache_mb"),
+                ("loop", "loop"),
+                ("loop_enabled", "loop_enabled"),
+                ("loop_passes", "loop_passes"),
+                ("batch_size", "batch_size"),
+            ):
+                if src_k in raw_eng and raw_eng[src_k] is not None and dst_k not in engine_out:
+                    engine_out[dst_k] = raw_eng[src_k]
+            for extra_k, extra_v in _strip_private_keys(raw_eng).items():
+                if extra_k not in engine_out and extra_v is not None:
+                    engine_out[extra_k] = extra_v
     else:
         missing_groups.append("engine")
     # 2) totals (supports both nested `totals` and flat legacy Strata `/metrics`)
@@ -692,6 +728,7 @@ def normalize_strata_metrics(
             "generated_tokens",
             "decode_tok_s",
             "prefill_tok_s",
+            "kv_cache_usage_pct",
             "hit_rate",
             "pcie_share",
         ):
@@ -740,9 +777,11 @@ def normalize_strata_metrics(
             ("gpu_temp_c", "gpu_temp_c"),
             ("gpu_temp", "gpu_temp_c"),
             ("gpu_power_w", "gpu_power_w"),
+            ("gpu_power", "gpu_power_w"),
             ("gpu_pcie_gen", "gpu_pcie_gen"),
             ("gpu_pcie_gen_max", "gpu_pcie_gen_max"),
             ("cpu_pct", "cpu_pct"),
+            ("cpu", "cpu_pct"),
             ("ram_used_bytes", "ram_used_bytes"),
             ("ram_used", "ram_used_bytes"),
             ("ram_total_bytes", "ram_total_bytes"),
@@ -851,9 +890,10 @@ def normalize_strata_metrics(
         tl_out["window_count"] = len(raw_tl)
     else:
         missing_groups.append("timeline")
-    return {
+    normalized: Dict[str, Any] = {
         "source": "strata_metrics",
         "captured_at": ts,
+        "checked_at": ts,
         "engine": engine_out,
         "totals": totals_out,
         "live": live_out,
@@ -864,6 +904,240 @@ def normalize_strata_metrics(
         "timeline_summary": tl_out,
         "missing_groups": missing_groups,
     }
+    if str(raw.get("_format") or "").lower() == "prometheus":
+        raw_prom = raw.get("prometheus_metrics")
+        safe_prom: Dict[str, Any] = {}
+        if isinstance(raw_prom, dict):
+            for name, value in list(raw_prom.items())[:500]:
+                metric_name = str(name)
+                if not re.fullmatch(r"[a-zA-Z_:][a-zA-Z0-9_:]*", metric_name):
+                    continue
+                if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value)):
+                    safe_prom[metric_name] = float(value)
+                elif isinstance(value, list):
+                    safe_values = [
+                        float(item) for item in value[:32]
+                        if isinstance(item, (int, float)) and not isinstance(item, bool) and math.isfinite(float(item))
+                    ]
+                    if safe_values:
+                        safe_prom[metric_name] = safe_values
+
+        def _prom_scalar(*names: str) -> Optional[float]:
+            """Use a single unambiguous series; never sum unrelated label dimensions."""
+            for metric_name in names:
+                value = safe_prom.get(metric_name)
+                if isinstance(value, list):
+                    if len(value) != 1:
+                        continue
+                    value = value[0]
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    number = float(value)
+                    if math.isfinite(number):
+                        return number
+            return None
+
+        def _set_metric(
+            target: Dict[str, Any],
+            field_name: str,
+            metric_names: Tuple[str, ...],
+            converter: Any,
+            scale: float = 1.0,
+        ) -> None:
+            if target.get(field_name) is not None:
+                return
+            value = _prom_scalar(*metric_names)
+            if value is None:
+                return
+            converted = converter(value * scale)
+            if converted is not None:
+                target[field_name] = converted
+
+        # Strata's Prometheus scrape exposes Strata-specific gauges plus vLLM counters.
+        _set_metric(engine_out, "max_context", ("strata:engine_max_context",), _as_int_or_none)
+        _set_metric(
+            totals_out, "prompt_tokens",
+            ("vllm:prompt_tokens_total", "vllm:prompt_tokens", "vllm:prefix_cache_queries_total", "vllm:prefix_cache_queries"),
+            _as_int_or_none,
+        )
+        _set_metric(
+            totals_out, "output_tokens",
+            ("vllm:generation_tokens_total", "vllm:generation_tokens"),
+            _as_int_or_none,
+        )
+        _set_metric(
+            totals_out, "prompt_tokens_reused",
+            ("vllm:prefix_cache_hits_total", "vllm:prefix_cache_hits", "vllm:prompt_tokens_cached_total", "vllm:prompt_tokens_cached"), _as_int_or_none,
+        )
+        _set_metric(
+            totals_out, "prompt_ms",
+            ("strata:totals_prompt_seconds_total",), _as_float_or_none, 1000.0,
+        )
+        _set_metric(
+            totals_out, "decode_ms",
+            ("strata:totals_decode_seconds_total",), _as_float_or_none, 1000.0,
+        )
+        _set_metric(
+            totals_out, "drafts_offered",
+            ("vllm:spec_decode_num_draft_tokens_total",), _as_int_or_none,
+        )
+        _set_metric(
+            totals_out, "drafts_accepted",
+            ("vllm:spec_decode_num_accepted_tokens_total",), _as_int_or_none,
+        )
+        _set_metric(
+            live_out, "queued_requests",
+            ("vllm:num_requests_waiting",), _as_int_or_none,
+        )
+        _set_metric(
+            live_out, "kv_cache_usage_pct",
+            ("vllm:kv_cache_usage_perc",), _as_float_or_none, 100.0,
+        )
+        _set_metric(
+            live_out, "decode_tok_s",
+            ("strata:live_tok_s",), _as_float_or_none,
+        )
+        _set_metric(
+            live_out, "prefill_tok_s",
+            ("strata:live_prefill_tok_s_mean",), _as_float_or_none,
+        )
+        _set_metric(
+            live_out, "prompt_read_tokens",
+            ("strata:live_prompt_read",), _as_int_or_none,
+        )
+        _set_metric(
+            req_out, "latest_hit_rate",
+            ("strata:last_hit_rate",), _as_float_or_none,
+        )
+        _set_metric(
+            req_out, "latest_decode_tok_s",
+            ("strata:last_decode_tok_s",), _as_float_or_none,
+        )
+        _set_metric(hw_out, "cpu_pct", ("strata:cpu",), _as_float_or_none)
+        _set_metric(hw_out, "ram_used_bytes", ("strata:ram_used_bytes",), _as_int_or_none)
+        _set_metric(hw_out, "ram_total_bytes", ("strata:ram_total_bytes",), _as_int_or_none)
+
+        # Preserve only allow-listed series labels (GPU index/state) and build per-GPU
+        # records. Arbitrary labels such as model IDs or user-provided strings are discarded.
+        safe_series: Dict[str, List[Dict[str, Any]]] = {}
+        raw_series = raw.get("prometheus_series")
+        if isinstance(raw_series, dict):
+            for name, rows in list(raw_series.items())[:500]:
+                metric_name = str(name)
+                if not re.fullmatch(r"[a-zA-Z_:][a-zA-Z0-9_:]*", metric_name) or not isinstance(rows, list):
+                    continue
+                clean_rows: List[Dict[str, Any]] = []
+                for item in rows[:32]:
+                    if not isinstance(item, dict):
+                        continue
+                    value = item.get("value")
+                    if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(float(value)):
+                        continue
+                    raw_labels = item.get("labels") if isinstance(item.get("labels"), dict) else {}
+                    labels: Dict[str, str] = {}
+                    gpu_label = raw_labels.get("gpu")
+                    if isinstance(gpu_label, str) and re.fullmatch(r"\d{1,3}", gpu_label):
+                        gpu_index = int(gpu_label)
+                        if 0 <= gpu_index <= 255:
+                            labels["gpu"] = str(gpu_index)
+                    state_label = raw_labels.get("state")
+                    if isinstance(state_label, str) and state_label in {
+                        "idle", "running", "waiting", "processing", "busy", "queued", "prefill", "decode"
+                    }:
+                        labels["state"] = state_label
+                    if labels:
+                        clean_rows.append({"labels": labels, "value": float(value)})
+                if clean_rows:
+                    safe_series[metric_name] = clean_rows
+
+        state_rows = safe_series.get("strata:live_state") or []
+        active_states = [
+            row["labels"]["state"] for row in state_rows
+            if "state" in row.get("labels", {}) and row.get("value", 0.0) > 0
+        ]
+        if live_out.get("state") is None and active_states:
+            state_priority = (
+                "running", "processing", "decode", "prefill", "busy", "waiting", "queued", "idle"
+            )
+            live_out["state"] = next(
+                (state for state in state_priority if state in active_states),
+                active_states[0],
+            )
+
+        gpu_metric_fields = {
+            "strata:gpu_util": ("gpu_util_pct", _as_float_or_none),
+            "strata:gpu_mem_used_bytes": ("gpu_mem_used_bytes", _as_int_or_none),
+            "strata:gpu_mem_total_bytes": ("gpu_mem_total_bytes", _as_int_or_none),
+            "strata:gpu_temp_celsius": ("gpu_temp_c", _as_float_or_none),
+            "strata:gpu_power_watts": ("gpu_power_w", _as_float_or_none),
+        }
+        gpu_rows: Dict[str, Dict[str, Any]] = {}
+        ambiguous_gpu_metrics: List[Dict[str, Any]] = []
+        ambiguous_keys: set[Tuple[str, str]] = set()
+        for metric_name, (field_name, converter) in gpu_metric_fields.items():
+            series_rows = safe_series.get(metric_name) or []
+            if not series_rows:
+                continue
+            for item in series_rows:
+                raw_gpu = (item.get("labels") or {}).get("gpu")
+                if not isinstance(raw_gpu, str) or not re.fullmatch(r"\d{1,3}", raw_gpu):
+                    # Never fabricate GPU 0 for series missing an explicit numeric gpu label.
+                    continue
+                gpu_id = str(int(raw_gpu))
+                converted = converter(item.get("value"))
+                if converted is None:
+                    continue
+                pair = (gpu_id, field_name)
+                if pair in ambiguous_keys:
+                    continue
+                row = gpu_rows.setdefault(gpu_id, {"id": gpu_id})
+                if field_name in row:
+                    # Reject silent last-write-wins on duplicate (gpu_id, field_name) series.
+                    row.pop(field_name, None)
+                    ambiguous_keys.add(pair)
+                    ambiguous_gpu_metrics.append(
+                        {
+                            "metric": metric_name,
+                            "field": field_name,
+                            "gpu": gpu_id,
+                            "reason": "duplicate_gpu_series",
+                        }
+                    )
+                    continue
+                row[field_name] = converted
+        gpu_rows = {
+            gid: row
+            for gid, row in gpu_rows.items()
+            if any(k != "id" for k in row)
+        }
+        if ambiguous_gpu_metrics:
+            hw_out["ambiguous_gpu_metrics"] = ambiguous_gpu_metrics
+        if gpu_rows:
+            ordered_gpu_rows = [gpu_rows[key] for key in sorted(gpu_rows, key=lambda x: int(x))]
+            hw_out["gpus"] = ordered_gpu_rows
+            hw_out["gpu_count"] = len(ordered_gpu_rows)
+            for key in ("gpu_util_pct", "gpu_mem_used_bytes", "gpu_mem_total_bytes", "gpu_temp_c", "gpu_power_w"):
+                if hw_out.get(key) is None:
+                    val = ordered_gpu_rows[0].get(key)
+                    if val is not None:
+                        hw_out[key] = val
+
+        if safe_prom:
+            normalized["metrics_format"] = "prometheus"
+            normalized["prometheus_metrics"] = safe_prom
+        if safe_series:
+            normalized["prometheus_series"] = safe_series
+
+        # These groups are no longer wholly absent when Prometheus supplied canonical data.
+        for group_name, group_data in (
+            ("engine", engine_out),
+            ("totals", totals_out),
+            ("live", live_out),
+            ("hardware", hw_out),
+            ("requests", req_out),
+        ):
+            if group_data and group_name in missing_groups:
+                missing_groups.remove(group_name)
+    return normalized
 # ----------------------------------------------------------------------
 # STR-06: Defensive JSON / JSONL parser for read-only `strata scan`
 # ----------------------------------------------------------------------

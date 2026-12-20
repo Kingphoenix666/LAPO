@@ -13,31 +13,58 @@ from lapo.ui.window_focus import center_window_safely, focus_modal_window, resto
 
 
 class _BaseModal(tk.Toplevel):
-    def __init__(self, parent: tk.Misc, title: str, theme: ThemeManager, width: int = 620, height: int = 440) -> None:
-        root = restore_root_for_modal(parent) or parent.winfo_toplevel()
+    def __init__(
+        self,
+        parent: tk.Misc,
+        title: str,
+        theme: ThemeManager,
+        width: int = 620,
+        height: int = 440,
+        *,
+        modal: bool = True,
+    ) -> None:
+        root = (
+            restore_root_for_modal(parent) if modal else parent.winfo_toplevel()
+        ) or parent.winfo_toplevel()
         super().__init__(parent)
         self._modal_width = width
         self._modal_height = height
+        self._is_modal = bool(modal)
         self._focus_applied = False
         self.title(title)
         self.theme = theme
         self.configure(bg=theme.current["bg"])
-        self.transient(root)
+        # A non-modal report window must remain independently stackable; on Windows,
+        # transient child windows are kept above their owner even without a grab.
+        if self._is_modal:
+            self.transient(root)
         self.geometry(f"{width}x{height}")
         self.minsize(460, 320)
         self.protocol("WM_DELETE_WINDOW", self._on_cancel)
-        self.after_idle(self._ensure_modal_focused)
+        self.after_idle(self._ensure_modal_focused if self._is_modal else self._place_non_modal)
+
     def _ensure_modal_focused(self) -> None:
-        if not self._focus_applied and self.winfo_exists():
+        if self._is_modal and not self._focus_applied and self.winfo_exists():
             center_window_safely(self, self.master, self._modal_width, self._modal_height)
             self._focus_applied = True
             focus_modal_window(self)
+
+    def _place_non_modal(self) -> None:
+        if not self._is_modal and not self._focus_applied and self.winfo_exists():
+            center_window_safely(self, self.master, self._modal_width, self._modal_height)
+            self._focus_applied = True
+            self.lift()
+
     def _on_cancel(self) -> None:
         self.destroy()
+
     def _center_over_parent(self, parent: tk.Misc) -> None:
         center_window_safely(self, parent, self._modal_width, self._modal_height)
         self._focus_applied = True
-        focus_modal_window(self)
+        if self._is_modal:
+            focus_modal_window(self)
+        else:
+            self.lift()
 
 
 class RecoveryDialog(_BaseModal):
@@ -181,7 +208,7 @@ class FinalReviewDialog(_BaseModal):
         report_dict: Dict[str, Any],
         report_md: str,
     ) -> None:
-        super().__init__(parent, "Final Project Review & Execution Report", theme, width=760, height=560)
+        super().__init__(parent, "Final Project Review & Execution Report", theme, width=760, height=560, modal=False)
         self.result: Tuple[bool, bool] = (False, False)  # (approved, request_unload)
 
         body = ttk.Frame(self, style="Panel.TFrame", padding=14)

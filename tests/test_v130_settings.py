@@ -194,13 +194,13 @@ def test_runtime_config_v120_backward_compatibility_and_project_settings(
     assert cfg.terminal.locked_file_policy == "warn_only"
     assert cfg.auto_restore_locked_on_terminal is False
     assert cfg.backup.enabled is True
-    assert cfg.backups_dir == (ws / ".orchestrator" / "backups").resolve()
+    assert cfg.backups_dir == (cfg.orchestrator_dir / "backups").resolve()
 
     # Save per-project settings separately from global UserSettings
     cfg.terminal = TerminalConfig(profile="approved_full_access", shell="cmd", command_timeout_s=180)
     cfg.backup = BackupConfig(periodic_interval_value=1, periodic_interval_unit="hours")
     saved_file = cfg.save_project_settings()
-    assert saved_file == (ws / ".orchestrator" / "project_settings.json").resolve()
+    assert saved_file == cfg.project_settings_file.resolve()
 
     loaded_dict = RuntimeConfig.load_project_settings(ws)
     assert isinstance(loaded_dict, dict)

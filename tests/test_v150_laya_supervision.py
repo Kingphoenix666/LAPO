@@ -74,11 +74,14 @@ class _MockLayaSidecar:
             def log_message(self, format: str, *args: Any) -> None:
                 return
             def _send(self, code: int, body: bytes) -> None:
-                self.send_response(code)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                try:
+                    self.send_response(code)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+                    return
             def do_GET(self) -> None:
                 parent.calls.append(f"GET {self.path}")
                 if parent.delay_s > 0:
@@ -97,12 +100,12 @@ class _MockLayaSidecar:
                 self._send(404, b'{"error":"not_found"}')
             def do_POST(self) -> None:
                 parent.calls.append(f"POST {self.path}")
-                if parent.token and (self.headers.get("X-Laya-Token") or "") != parent.token:
-                    self._send(401, b'{"error":"unauthorized"}')
-                    return
                 length = int(self.headers.get("Content-Length") or "0")
                 if length > 0:
                     _ = self.rfile.read(length)
+                if parent.token and (self.headers.get("X-Laya-Token") or "") != parent.token:
+                    self._send(401, b'{"error":"unauthorized"}')
+                    return
                 if parent.delay_s > 0:
                     time.sleep(parent.delay_s)
                 if parent.force_status is not None:

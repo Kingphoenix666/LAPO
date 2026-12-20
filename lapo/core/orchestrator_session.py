@@ -60,7 +60,15 @@ def build_fresh_phase_messages(
         ast_map = build_workspace_ast_map(orch.config.workspace_dir, locked_paths=locked_paths)
         if ast_map:
             machine_state["python_ast_map"] = ast_map
-    pending_dicts = [r.to_dict() for r in orch.live_request_manager.pop_undelivered_for_phase(active.id)]
+    review_bridge = getattr(orch, "review_bridge", None)
+    if review_bridge is not None:
+        try:
+            review_bridge.revalidate_in_flight_requests(active_phase_id=active.id)
+        except Exception:
+            pass
+    pending_dicts = [
+        r.to_dict() for r in orch.live_request_manager.pop_undelivered_for_phase(active.id, boundary="phase_start")
+    ]
 
     locked_dicts = orch.lock_manager.list_locks_dicts()
     intel = _collect_handoff_intelligence(orch, locked_dicts)
@@ -143,19 +151,43 @@ def init_session_messages(orch: Any, resume: bool) -> None:
     )
 
 
-def inject_live_requests_if_any(orch: Any, messages: List[Dict[str, Any]]) -> None:
+def inject_live_requests_if_any(
+    orch: Any,
+    messages: List[Dict[str, Any]],
+    *,
+    boundary: str = "safe_tool_boundary",
+) -> None:
     active = orch.phase_manager.get_active_phase()
-    incoming = orch.live_request_manager.pop_undelivered_for_phase(active.id)
+    review_bridge = getattr(orch, "review_bridge", None)
+    if review_bridge is not None:
+        try:
+            plan = getattr(orch.phase_manager, "plan", None)
+            review_bridge.evaluate_and_enqueue(
+                phase_id=active.id,
+                run_id=getattr(plan, "plan_id", None) if plan is not None else None,
+            )
+        except Exception:
+            pass
+    incoming = orch.live_request_manager.pop_undelivered_for_phase(active.id, boundary=boundary)
     if not incoming:
         return
     lines = [
         "========================================================================",
-        f"[LIVE USER REQUEST(S) FOR ACTIVE PHASE {active.id}]",
+        f"[LIVE REQUEST(S) FOR ACTIVE PHASE {active.id}]",
         "Address these instructions before calling `complete_phase`, and include each "
         "`request_id` in `resolved_request_ids`:",
     ]
     for req in incoming:
-        lines.append(f"- request_id: `{req.request_id}` | prompt: {req.prompt}")
+        if getattr(req, "origin_type", "user") != "user":
+            fids = ",".join(getattr(req, "finding_ids", []) or [])
+            prio = getattr(req, "priority", "medium")
+            actor = getattr(req, "origin_actor_id", None) or "arbiter"
+            lines.append(
+                f"- request_id: `{req.request_id}` | origin: `{req.origin_type}` ({actor}) "
+                f"| priority: `{prio}` | findings: `{fids}`\n  prompt: {req.prompt}"
+            )
+        else:
+            lines.append(f"- request_id: `{req.request_id}` | prompt: {req.prompt}")
     lines.append("========================================================================")
     messages.append({"role": "user", "content": "\n".join(lines)})
     orch.recovery_manager.save_journal(messages)

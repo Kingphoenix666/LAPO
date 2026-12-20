@@ -31,6 +31,16 @@ class EventType(str, Enum):
     TERMINAL_EXECUTED = "terminal_executed"
     SESSION_COMPLETED = "session_completed"
     ERROR = "error"
+    # Phase 2 additive normalized provider-neutral lifecycle events
+    PROJECT_STARTED = "project_started"
+    FILE_COMMITTED = "file_committed"
+    VERIFICATION_STARTED = "verification_started"
+    LIVE_REQUEST_DELIVERED = "live_request_delivered"
+    LIVE_REQUEST_RESOLVED = "live_request_resolved"
+    PHASE_COMPLETION_PROPOSED = "phase_completion_proposed"
+    PHASE_COMPLETED = "phase_completed"
+    PHASE_BLOCKED = "phase_blocked"
+    EXECUTOR_INTERRUPTED = "executor_interrupted"
 
 
 @dataclass
@@ -57,7 +67,14 @@ class EventBus:
         self._subscribers: List[EventSubscriber] = []
 
     def subscribe(self, callback: EventSubscriber) -> None:
-        self._subscribers.append(callback)
+        if callback not in self._subscribers:
+            self._subscribers.append(callback)
+
+    def unsubscribe(self, callback: EventSubscriber) -> None:
+        try:
+            self._subscribers.remove(callback)
+        except ValueError:
+            pass
 
     def emit(
         self,
