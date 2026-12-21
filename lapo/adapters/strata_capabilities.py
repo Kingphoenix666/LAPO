@@ -2,6 +2,7 @@
 defensive JSON metrics normalization, and read-only `strata scan` parsing.
 """
 from __future__ import annotations
+from datetime import datetime
 import json
 import math
 import re
@@ -616,10 +617,72 @@ def _strip_private_keys(obj: Dict[str, Any]) -> Dict[str, Any]:
         elif isinstance(v, str) and len(v) <= 128:
             out[k] = v
     return out
+def _extract_request_timestamp(entry: Dict[str, Any]) -> Optional[float]:
+    for key in ("time", "timestamp", "ts", "finished_at", "created_at", "started_at"):
+        val = entry.get(key)
+        if val is None or isinstance(val, bool):
+            continue
+        if isinstance(val, (int, float)) and math.isfinite(float(val)):
+            return float(val)
+        if isinstance(val, str):
+            s = val.strip()
+            if not s:
+                continue
+            try:
+                num = float(s)
+                if math.isfinite(num):
+                    return num
+            except ValueError:
+                pass
+            try:
+                iso = s[:-1] + "+00:00" if s.endswith("Z") else s
+                return datetime.fromisoformat(iso).timestamp()
+            except ValueError:
+                continue
+    return None
+
+
+def _select_latest_request_entry(
+    raw_reqs: List[Any],
+    *,
+    request_order: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Select the newest request entry from `/metrics.requests`.
+    - When entries carry comparable timestamps (`time`/`timestamp`/`ts`/`created_at`/etc.),
+      select the entry with the maximum (newest) timestamp regardless of list direction.
+    - Otherwise honor `request_order` ('newest_first' or 'oldest_first'), defaulting to
+      'newest_first' (index 0) to match official Strata (0.2.36+) and Strata-HotRod (`hist[::-1]`).
+    """
+    dict_reqs = [item for item in raw_reqs if isinstance(item, dict)]
+    if not dict_reqs:
+        return None
+    if len(dict_reqs) == 1:
+        return dict_reqs[0]
+
+    timed: List[Tuple[float, int, Dict[str, Any]]] = []
+    for idx, entry in enumerate(dict_reqs):
+        ts = _extract_request_timestamp(entry)
+        if ts is not None:
+            timed.append((ts, idx, entry))
+    if len(timed) >= 2:
+        ts_values = [item[0] for item in timed]
+        if max(ts_values) > min(ts_values):
+            if (request_order or "newest_first").strip().lower() == "oldest_first":
+                return max(timed, key=lambda item: (item[0], item[1]))[2]
+            return max(timed, key=lambda item: (item[0], -item[1]))[2]
+
+    order = (request_order or "newest_first").strip().lower()
+    if order == "oldest_first":
+        return dict_reqs[-1]
+    return dict_reqs[0]
+
+
 def normalize_strata_metrics(
     raw: Any,
     *,
     captured_at: Optional[str] = None,
+    request_order: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Defensively normalize official Strata and Strata-HotRod (`looper.v2` and older) `/metrics` JSON.
@@ -716,38 +779,81 @@ def normalize_strata_metrics(
             totals_out["since"] = totals_src["since"]
     if not totals_out:
         missing_groups.append("totals")
-    # 3) live & live.slots (parallel/batch observation only)
+    # 3) live & live.slots (parallel/batch observation only; supports official Strata 0.2.36 & HotRod)
     live_out: Dict[str, Any] = {}
     raw_live = raw.get("live")
     if isinstance(raw_live, dict):
-        for k in (
-            "state",
-            "queued_requests",
-            "prompt_progress",
-            "prompt_read_tokens",
-            "generated_tokens",
-            "decode_tok_s",
-            "prefill_tok_s",
-            "kv_cache_usage_pct",
-            "hit_rate",
-            "pcie_share",
-        ):
-            if k in raw_live and raw_live[k] is not None:
-                live_out[k] = raw_live[k]
+        for src_k, dst_k in (("state", "state"), ("phase", "phase")):
+            if src_k in raw_live and raw_live[src_k] is not None and dst_k not in live_out:
+                sv = _as_str_or_none(raw_live[src_k])
+                if sv is not None:
+                    live_out[dst_k] = sv
+
+        # Explicit alias layer preserving semantic distinctions (F-02):
+        # - `tok_s` -> `decode_tok_s` (instantaneous); `tok_s_mean` -> `decode_tok_s_mean` (average)
+        # - `prompt_read` -> `prompt_read_tokens`; `prompt_total` -> `prompt_total_tokens`
+        # - Absent fields stay omitted; never fabricate zeroes.
+        live_field_specs = (
+            ("queued_requests", "queued_requests", _as_int_or_none),
+            ("queued", "queued_requests", _as_int_or_none),
+            ("prompt_progress", "prompt_progress", _as_float_or_none),
+            ("prompt_tokens", "prompt_tokens", _as_int_or_none),
+            ("prompt_read_tokens", "prompt_read_tokens", _as_int_or_none),
+            ("prompt_read", "prompt_read_tokens", _as_int_or_none),
+            ("prompt_total_tokens", "prompt_total_tokens", _as_int_or_none),
+            ("prompt_total", "prompt_total_tokens", _as_int_or_none),
+            ("reused_tokens", "reused_tokens", _as_int_or_none),
+            ("reused", "reused_tokens", _as_int_or_none),
+            ("generated_tokens", "generated_tokens", _as_int_or_none),
+            ("generated", "generated_tokens", _as_int_or_none),
+            ("max_tokens", "max_tokens", _as_int_or_none),
+            ("elapsed_s", "elapsed_s", _as_float_or_none),
+            ("decode_tok_s", "decode_tok_s", _as_float_or_none),
+            ("tok_s", "decode_tok_s", _as_float_or_none),
+            ("decode_tok_s_mean", "decode_tok_s_mean", _as_float_or_none),
+            ("tok_s_mean", "decode_tok_s_mean", _as_float_or_none),
+            ("prefill_tok_s", "prefill_tok_s", _as_float_or_none),
+            ("prefill_tok_s_mean", "prefill_tok_s", _as_float_or_none),
+            ("kv_cache_usage_pct", "kv_cache_usage_pct", _as_float_or_none),
+            ("hit_rate", "hit_rate", _as_float_or_none),
+            ("pcie_share", "pcie_share", _as_float_or_none),
+            ("parallel", "parallel", _as_int_or_none),
+            ("running", "running", _as_int_or_none),
+            ("waiting", "waiting", _as_int_or_none),
+            ("outside_slots", "outside_slots", _as_int_or_none),
+            ("admitting", "admitting", _as_int_or_none),
+        )
+        for src_k, dst_k, conv in live_field_specs:
+            if dst_k in live_out:
+                continue
+            if src_k in raw_live and raw_live[src_k] is not None:
+                parsed = conv(raw_live[src_k])
+                if parsed is not None:
+                    live_out[dst_k] = parsed
+
         raw_slots = raw_live.get("slots")
         if isinstance(raw_slots, list):
             slot_summaries = []
             for s in raw_slots[:16]:
                 if isinstance(s, dict):
-                    slot_summaries.append(
-                        {
-                            "id": s.get("id"),
-                            "state": _as_str_or_none(s.get("state")),
-                            "prompt_tokens": _as_int_or_none(s.get("prompt_tokens")),
-                            "generated_tokens": _as_int_or_none(s.get("generated_tokens")),
-                            "tok_s": _as_float_or_none(s.get("tok_s") if "tok_s" in s else s.get("decode_tok_s")),
-                        }
+                    slot_id = s.get("id") if "id" in s else s.get("slot")
+                    gen_val = _as_int_or_none(
+                        s.get("generated_tokens") if "generated_tokens" in s else s.get("generated")
                     )
+                    slot_entry: Dict[str, Any] = {
+                        "id": slot_id,
+                        "state": _as_str_or_none(s.get("state")),
+                        "prompt_tokens": _as_int_or_none(s.get("prompt_tokens")),
+                        "generated_tokens": gen_val,
+                        "tok_s": _as_float_or_none(s.get("tok_s") if "tok_s" in s else s.get("decode_tok_s")),
+                    }
+                    held = _as_int_or_none(s.get("held_tokens"))
+                    if held is not None:
+                        slot_entry["held_tokens"] = held
+                    elapsed = _as_float_or_none(s.get("elapsed_s"))
+                    if elapsed is not None:
+                        slot_entry["elapsed_s"] = elapsed
+                    slot_summaries.append(slot_entry)
             live_out["slots_count"] = len(raw_slots)
             live_out["active_slots"] = sum(
                 1 for s in slot_summaries if (s.get("state") or "").lower() not in ("", "idle", "free")
@@ -834,17 +940,26 @@ def normalize_strata_metrics(
                 cc_out[k] = raw_cc[k]
     else:
         missing_groups.append("conversation_cache")
-    # 6) request_summary (strictly numeric, non-content summaries only; HR-05)
+    # 6) request_summary (strictly numeric, non-content summaries only; HR-05 / F-01)
     req_out: Dict[str, Any] = {}
     raw_reqs = raw.get("requests")
     if isinstance(raw_reqs, list) and raw_reqs:
-        latest = raw_reqs[-1] if isinstance(raw_reqs[-1], dict) else None
+        latest = _select_latest_request_entry(raw_reqs, request_order=request_order)
         req_out["count"] = len(raw_reqs)
         if latest:
             safe_latest = _strip_private_keys(latest)
             for k in ("duration_ms", "hit_rate", "decode_tok_s", "prefill_tok_s", "prompt_tokens", "output_tokens", "status"):
-                if k in safe_latest:
+                if k in safe_latest and safe_latest[k] is not None:
                     req_out[f"latest_{k}"] = safe_latest[k]
+            # Official Strata 0.2.36+ reports `duration_s` and `finish`
+            if "latest_duration_ms" not in req_out and "duration_s" in safe_latest:
+                dur_s = _as_float_or_none(safe_latest.get("duration_s"))
+                if dur_s is not None:
+                    req_out["latest_duration_ms"] = round(dur_s * 1000.0, 3)
+            if "latest_status" not in req_out and "finish" in safe_latest:
+                fin = _as_str_or_none(safe_latest.get("finish"))
+                if fin is not None:
+                    req_out["latest_status"] = fin
     elif isinstance(raw_reqs, dict):
         safe_dict = _strip_private_keys(raw_reqs)
         for k in ("count", "latest_hit_rate", "hit_rate", "latest_decode_tok_s", "avg_decode_tok_s", "duration_ms"):

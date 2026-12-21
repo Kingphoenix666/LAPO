@@ -2,6 +2,27 @@
 All notable changes to **LAPO (Local AI Project Orchestrator)** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ---
+## [1.6.1] - 2026-12-21
+> Maintenance release focused strictly on **official Strata (`v0.2.36`)** and **Strata-HotRod (`quad.v3.1`)** telemetry normalization and compatibility regression coverage. No new inference engine, no HotRod engine porting, and no changes to LAPO's core orchestration, TeamHub, MCP, or security models.
+
+### Fixed
+- **F-01 — Newest Request Selection & Strata `0.2.36` Request Fields (`lapo/adapters/strata_capabilities.py`):**
+  - Replaced hardcoded `raw_reqs[-1]` selection in `normalize_strata_metrics()` with `_select_latest_request_entry()`, which selects the newest request by timestamp (`time`, `timestamp`, `ts`, `finished_at`, `created_at`, `started_at`) when present and defaults to newest-first (index `0`) to match both official Strata (`v0.2.36`) and Strata-HotRod (`hist[::-1]`), while supporting explicit `request_order="oldest_first"` overrides.
+  - Added canonical mapping for Strata `v0.2.36` request fields: `duration_s` -> `latest_duration_ms` and `finish` -> `latest_status`, while preserving the strict non-content privacy allowlist.
+- **F-02 — Strata `v0.2.36` & HotRod `live` / `slots` Telemetry Normalization (`lapo/adapters/strata_capabilities.py`):**
+  - Added explicit aliases for current official Strata (`v0.2.36`) and Strata-HotRod `live` metrics (`queued` -> `queued_requests`, `phase`, `prompt_tokens`, `prompt_read` -> `prompt_read_tokens`, `prompt_total` -> `prompt_total_tokens`, `reused` -> `reused_tokens`, `generated` -> `generated_tokens`, `max_tokens`, `elapsed_s`, `tok_s` -> `decode_tok_s`, `tok_s_mean` -> `decode_tok_s_mean`, `prefill_tok_s_mean` -> `prefill_tok_s`, plus bounded concurrency counters `parallel`, `running`, `waiting`, `outside_slots`, `admitting`).
+  - Added slot entry normalization for `slot` -> `id`, `generated` -> `generated_tokens`, `held_tokens`, and `elapsed_s` without conflating instantaneous vs. average rates or fabricating zeroes for absent fields.
+
+### Added
+- **Strata `v0.2.36` & HotRod `quad.v3.1` Compatibility Regression Suite (`tests/test_v161_strata0236_and_hotrod_compat.py`):**
+  - Added 7 offline regression tests covering `F-01` (HotRod newest-first, official Strata `0.2.36` newest-first with `duration_s`/`finish`, timestamped oldest-first, and privacy redaction), `F-02` (`live` and `slots` aliases + semantic separation), `F-03` (fail-closed `unknown` capabilities when HotRod omits `engine_family`), `F-04` (Strata `v0.2.35+` streaming tool-call after `</think>` with `min_p=0.0`), and `F-05` (component version provenance keeping App `0.2.36` / Control `0.1.87` / Engine `0.1.84` distinct).
+
+### Verification
+- **Targeted Provider/Adapter/Telemetry Suites:** `84 passed` (`test_v161_strata0236_and_hotrod_compat.py` + existing Strata/Qwen4/HotRod/metrics/compat suites).
+- **Full Automated Python Suite (`pytest -q`):** `485 passed, 9 skipped, 0 failed`.
+- **Live Verification (`Strata v0.2.36` / Control `0.1.87` / Engine `0.1.84` on `qwen4-35b-a3b-gsq-rco-iq3_xxs`):** Confirmed `reachable=True`, `detected_context_tokens=524288`, `engine_version=0.1.84`, `provider=strata`, `engine_family=qwen4`, and streaming reasoning + `tool_calls` execution.
+
+---
 ## [1.6.0] - 2026-12-20
 ### Added
 - **Official Multi-Workspace MCP Server (`lapo/mcp/`):**

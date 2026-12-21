@@ -4,10 +4,10 @@
 
 <p align="center"><strong>Long-horizon, phase-gated autonomous coding orchestrator with Multi-Agent Review, TeamHub TLS 1.3 Collaboration, MCP Server &amp; VS Code Thin Client</strong></p>
 
-<p align="center"><a href="https://github.com/Kingphoenix666/LAPO/releases/tag/v1.6.0"><img src="https://img.shields.io/badge/Release-v1.6.0-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-479%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI%20%2B%20MCP-0F766E?style=flat-square" alt="Interface" /></a></p>
+<p align="center"><a href="https://github.com/Kingphoenix666/LAPO/releases/tag/v1.6.1"><img src="https://img.shields.io/badge/Release-v1.6.1-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-485%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI%20%2B%20MCP-0F766E?style=flat-square" alt="Interface" /></a></p>
 
 <p align="center">
-  <code>479 Python Tests Passed</code> &nbsp;·&nbsp;
+  <code>485 Python Tests Passed</code> &nbsp;·&nbsp;
   <code>12/12 TeamHub TLS 1.3 Smoke</code> &nbsp;·&nbsp;
   <code>12/12 VS Code Extension</code> &nbsp;·&nbsp;
   <code>9/9 Observer Smoke</code>
@@ -36,7 +36,7 @@ Local OpenAI-compatible LLMs (**Strata Engine**, **llama.cpp**, **Ollama**, **LM
 
 ```mermaid
 flowchart LR
-    subgraph Host["Host Machine — LAPO Core v1.6.0"]
+    subgraph Host["Host Machine — LAPO Core v1.6.1"]
         Exec["Primary Executor LLM<br/>Strata / llama.cpp / Ollama / LM Studio"]
         Core["LAPO Orchestrator<br/>Phase Gates · Atomic Patch · SHA-256 Locks · Snapshots"]
         Laya["Laya CPU Sidecar — Optional<br/>Adaptive Effort · PowerShell Guard"]

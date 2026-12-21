@@ -4,10 +4,10 @@
 
 <p align="center"><strong>ارکستراتور خودکار و فازبندی‌شده برای مدل‌های محلی همراه با اتاق بازبینی چندعامله، همکاری تیمی TeamHub روی TLS 1.3، سرور رسمی MCP و اکستنشن VS Code</strong></p>
 
-<p align="center"><a href="https://github.com/Kingphoenix666/LAPO/releases/tag/v1.6.0"><img src="https://img.shields.io/badge/Release-v1.6.0-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-479%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#شروع-سریع"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI%20%2B%20MCP-0F766E?style=flat-square" alt="Interface" /></a></p>
+<p align="center"><a href="https://github.com/Kingphoenix666/LAPO/releases/tag/v1.6.1"><img src="https://img.shields.io/badge/Release-v1.6.1-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-485%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#شروع-سریع"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI%20%2B%20MCP-0F766E?style=flat-square" alt="Interface" /></a></p>
 
 <p align="center">
-  <code>479 Python Tests Passed</code> &nbsp;·&nbsp;
+  <code>485 Python Tests Passed</code> &nbsp;·&nbsp;
   <code>12/12 TeamHub TLS 1.3 Smoke</code> &nbsp;·&nbsp;
   <code>12/12 VS Code Extension</code> &nbsp;·&nbsp;
   <code>9/9 Observer Smoke</code>
@@ -40,7 +40,7 @@
 
 ```mermaid
 flowchart LR
-    subgraph Host["سیستم میزبان — LAPO Core v1.6.0"]
+    subgraph Host["سیستم میزبان — LAPO Core v1.6.1"]
         Exec["مدل اصلی اجرا — Executor<br/>Strata / llama.cpp / Ollama / LM Studio"]
         Core["هسته ارکستراتور LAPO<br/>Phase Gates · Atomic Patch · SHA-256 Locks · Snapshots"]
         Laya["سایدکار CPU لایا — اختیاری<br/>Adaptive Effort · PowerShell Guard"]
