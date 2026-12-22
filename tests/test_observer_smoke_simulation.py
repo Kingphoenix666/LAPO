@@ -70,7 +70,7 @@ def test_s5_quorum_waives_faulty_non_lead(mock_observer_server: MockObserverServ
 def test_s6_lead_failure_fails_closed(mock_observer_server: MockObserverServer, tmp_path: Path) -> None:
     _, metrics = scenario_s6_lead_failure_fails_closed(mock_observer_server, tmp_path)
     assert metrics["runner_status"] == "independent_review_pending"
-    assert metrics["gate_reason"] == "REVIEW_APPROVAL_TIMEOUT_ESCALATED_TO_OWNER"
+    assert metrics["gate_reason"] == "LEAD_REVIEWER_PROVIDER_FAILED"
 
 
 def test_s7_slow_observer_extends_gate_deadline(mock_observer_server: MockObserverServer, tmp_path: Path) -> None:

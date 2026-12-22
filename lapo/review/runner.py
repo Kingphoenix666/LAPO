@@ -158,18 +158,19 @@ class ObserverRunner:
 
     def _load_runner_state(self) -> Dict[str, Any]:
         if not self._runner_state_path.is_file():
-            return {"schema_version": 1, "cross_review": {}, "last_result": {}, "last_error": None}
+            return {"schema_version": 1, "cross_review": {}, "last_result": {}, "last_error": None, "runner_health": {}}
         try:
             raw = json.loads(self._runner_state_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return {"schema_version": 1, "cross_review": {}, "last_result": {}, "last_error": None}
+            return {"schema_version": 1, "cross_review": {}, "last_result": {}, "last_error": None, "runner_health": {}}
         if not isinstance(raw, dict) or not isinstance(raw.get("cross_review", {}), dict):
-            return {"schema_version": 1, "cross_review": {}, "last_result": {}, "last_error": None}
+            return {"schema_version": 1, "cross_review": {}, "last_result": {}, "last_error": None, "runner_health": {}}
         return {
             "schema_version": 1,
             "cross_review": dict(raw.get("cross_review") or {}),
             "last_result": dict(raw.get("last_result") or {}) if isinstance(raw.get("last_result"), dict) else {},
             "last_error": raw.get("last_error"),
+            "runner_health": dict(raw.get("runner_health") or {}) if isinstance(raw.get("runner_health"), Mapping) else {},
             "updated_utc": raw.get("updated_utc"),
         }
 
@@ -202,6 +203,7 @@ class ObserverRunner:
                     "run_id": last_result.get("run_id"),
                     "laya_tier": last_result.get("laya_tier"),
                     "selected_observers": list(last_result.get("selected_observers") or []),
+                    "required_observers": list(last_result.get("required_observers") or []),
                     "quorum_waived_observers": list(last_result.get("quorum_waived_observers") or []),
                     "evidence_count": last_result.get("evidence_count"),
                     "evidence_digest": last_result.get("evidence_digest"),
@@ -214,6 +216,39 @@ class ObserverRunner:
             self._runner_state = state
             try:
                 atomic_write_json(self._runner_state_path, self._runner_state)
+            except OSError:
+                pass
+
+    def _persist_runner_health(
+        self,
+        status: str,
+        *,
+        policy_enabled: bool,
+        configured: Sequence[str] = (),
+        required: Sequence[str] = (),
+        missing: Sequence[str] = (),
+        error: Optional[str] = None,
+    ) -> None:
+        """Persist startup/configuration health so the MCP status endpoint can diagnose review stalls."""
+        health = {
+            "status": str(status or "unknown")[:64],
+            "policy_enabled": bool(policy_enabled),
+            "configured_observers": sorted({str(x) for x in configured if str(x)}),
+            "required_observers": sorted({str(x) for x in required if str(x)}),
+            "missing_required_observers": sorted({str(x) for x in missing if str(x)}),
+            "last_error": str(error or "")[:320] or None,
+            "updated_utc": utc_now_iso(),
+        }
+        with self._runner_state_lock:
+            state = dict(self._runner_state)
+            state["schema_version"] = 1
+            state.setdefault("cross_review", {})
+            state["runner_health"] = health
+            state["last_error"] = health["last_error"]
+            state["updated_utc"] = health["updated_utc"]
+            self._runner_state = state
+            try:
+                atomic_write_json(self._runner_state_path, state)
             except OSError:
                 pass
 
@@ -314,6 +349,7 @@ class ObserverRunner:
                 "configured_observers": sorted(self._provider_configs),
                 "missing_required_observers": [],
                 "last_error": self._safe_error(exc),
+                "runner_health": dict(self._runner_state.get("runner_health") or {}),
             }
 
         policy_enabled = bool(runner.get("enabled", False))
@@ -346,6 +382,7 @@ class ObserverRunner:
             "last_review_phase_id": last_result.get("phase_id"),
             "last_review_finding_count": len(last_result.get("findings") or []),
             "observer_context_stats": self.get_observer_context_stats(),
+            "runner_health": dict(self._runner_state.get("runner_health") or {}),
         }
 
     @staticmethod
@@ -613,6 +650,16 @@ class ObserverRunner:
             )
             self._journal_watch_thread.start()
             self._started = True
+            required = list(self._review_policy.required_independent_observers if self._review_policy else ())
+            configured = [f"observer:{key}" for key in self._provider_configs]
+            self._persist_runner_health(
+                "running" if enabled else "disabled_by_policy",
+                policy_enabled=enabled,
+                configured=configured,
+                required=required,
+                missing=sorted(set(required) - set(configured)),
+                error=None,
+            )
             self._emit(
                 "Observer Runner active." if enabled else
                 "Observer Runner is disabled by policy; event scheduling is idle. Enable it in review_policy.json to activate.",
@@ -621,6 +668,18 @@ class ObserverRunner:
             return enabled
         except Exception as exc:
             self._last_error = self._safe_error(exc)
+            required = list(self._review_policy.required_independent_observers if self._review_policy else ())
+            configured = [f"observer:{key}" for key in self._provider_configs]
+            missing = sorted(set(required) - set(configured))
+            status = "missing_required_providers" if missing else "configuration_error"
+            self._persist_runner_health(
+                status,
+                policy_enabled=bool(self._runner_policy.get("enabled", False)),
+                configured=configured,
+                required=required,
+                missing=missing,
+                error=self._last_error,
+            )
             self._emit(f"Observer Runner disabled for this run: {self._last_error}", "warning")
             return False
 
@@ -738,6 +797,33 @@ class ObserverRunner:
             self.run_phase(phase_id, reason=reason, wait_lock=must_wait)
         except Exception as exc:
             self._last_error = self._safe_error(exc)
+            failed_result = {
+                "ok": False,
+                "status": "error",
+                "phase_id": int(phase_id),
+                "run_id": str(self.journal.run_id),
+                "trigger": str(reason or ""),
+                "observers": {},
+                "error": self._last_error,
+            }
+            self._last_result = dict(failed_result)
+            self._persist_runner_snapshot(last_result=failed_result, last_error=self._last_error)
+            required = list(self._review_policy.required_independent_observers if self._review_policy else ())
+            configured = [f"observer:{key}" for key in self._provider_configs]
+            self._persist_runner_health(
+                "error",
+                policy_enabled=True,
+                configured=configured,
+                required=required,
+                missing=sorted(set(required) - set(configured)),
+                error=self._last_error,
+            )
+            callback = self._on_review_finished
+            if callable(callback):
+                try:
+                    callback(dict(failed_result))
+                except Exception:
+                    pass
             self._emit(f"Background review failed safely: {self._last_error}", "warning")
 
     def _current_evidence_digest(self, phase_id: int) -> Optional[str]:
@@ -776,6 +862,29 @@ class ObserverRunner:
             result = self._review_phase(phase, reason=reason)
             if result.get("status") != "superseded_by_newer_evidence":
                 self._last_result = dict(result)
+                required = list(self._review_policy.required_independent_observers if self._review_policy else ())
+                configured = [f"observer:{key}" for key in self._provider_configs]
+                if result.get("status") in ("reviewed", "independent_review_pending", "cross_review_partial"):
+                    self._last_error = None
+                    self._persist_runner_health(
+                        "running",
+                        policy_enabled=True,
+                        configured=configured,
+                        required=required,
+                        missing=sorted(set(required) - set(configured)),
+                        error=None,
+                    )
+                elif result.get("ok") is False:
+                    failure = self._safe_error(ObserverRunnerError(str(result.get("reason") or result.get("status") or "review_failed")))
+                    self._last_error = failure
+                    self._persist_runner_health(
+                        "error",
+                        policy_enabled=True,
+                        configured=configured,
+                        required=required,
+                        missing=sorted(set(required) - set(configured)),
+                        error=failure,
+                    )
                 self._persist_runner_snapshot(last_result=result, last_error=self._last_error)
             callback = self._on_review_finished
             if callable(callback):
@@ -1234,6 +1343,22 @@ class ObserverRunner:
         if len(all_observer_keys) < 1:
             raise ObserverRunnerError("At least one observer provider must be enabled for internal review.")
         observer_keys, laya_tier = self.select_observers_for_phase(phase_id)
+        gate_mode = str(self.gate_settings().get("mode") or "off").strip().lower()
+        lead_key = self._resolve_lead_observer_key()
+        # A required Lead Reviewer must not disappear merely because Laya routed the
+        # current phase to a different cohort. Keep that reviewer in the selected cohort.
+        if (
+            gate_mode == "pass_plus_lead_reviewer"
+            and lead_key
+            and lead_key in provider_configs
+            and lead_key not in observer_keys
+        ):
+            observer_keys = list(observer_keys) + [lead_key]
+            self._emit(
+                f"Lead Reviewer observer:{lead_key} was added to the {laya_tier or 'default'} review cohort "
+                "because pass_plus_lead_reviewer requires the Lead's independent inspection.",
+                "info",
+            )
         if laya_tier is not None and not observer_keys:
             self._emit(
                 f"Phase {phase_id} classified as {laya_tier} by Laya; no observers assigned to {laya_tier} — skipping review.",
@@ -1246,7 +1371,9 @@ class ObserverRunner:
                 "run_id": self.journal.run_id,
                 "laya_tier": laya_tier,
                 "selected_observers": [],
+                "required_observers": [],
                 "observers": {},
+                "trigger": str(reason),
                 "reason": f"No observer agents are assigned to Laya tier '{laya_tier}'.",
             }
         policy = self._review_policy
@@ -1265,6 +1392,14 @@ class ObserverRunner:
                 f"routed to {len(observer_keys)}/{len(all_observer_keys)} observer(s): {', '.join(observer_keys)}.",
                 "info",
             )
+        if gate_mode == "pass_plus_lead_reviewer" and lead_key and lead_key in observer_keys:
+            lead_actor = f"observer:{lead_key}"
+            required_now = tuple(room_policy.required_independent_observers)
+            if lead_actor not in required_now:
+                room_policy = replace(
+                    room_policy,
+                    required_independent_observers=tuple(dict.fromkeys((*required_now, lead_actor))),
+                )
         principals = {key: _make_observer_principal(key) for key in observer_keys}
         # The internal runner must pass both source-read and finding-submit
         # capabilities for each configured observer before any evidence is loaded
@@ -1281,8 +1416,14 @@ class ObserverRunner:
                 "ok": True,
                 "status": "no_evidence",
                 "phase_id": phase_id,
+                "run_id": self.journal.run_id,
                 "laya_tier": laya_tier,
                 "selected_observers": list(observer_keys),
+                "required_observers": [
+                    f"observer:{key}" for key in observer_keys
+                    if f"observer:{key}" in set(room_policy.required_independent_observers)
+                ],
+                "trigger": str(reason),
                 "reason": evidence_note,
             }
         digest = self._digest_review(phase_id, evidence)
@@ -1608,6 +1749,7 @@ class ObserverRunner:
             "run_id": self.journal.run_id,
             "laya_tier": laya_tier,
             "selected_observers": list(observer_keys),
+            "required_observers": list(required_actors),
             "quorum_waived_observers": list(waived_observers),
             "evidence_count": len(evidence),
             "evidence_digest": digest,

@@ -385,10 +385,15 @@ class ProjectOrchestrator:
         self.events.emit(EventType.STATUS, "Resumed execution.", level="info")
 
     def _on_observer_review_finished(self, result: Dict[str, Any]) -> None:
-        """Auto-resume Executor if it was only auto-paused by a review-approval timeout and the review has now landed."""
+        """Auto-resume Executor if it was only auto-paused by a review timeout or transient provider outage and the review has now landed."""
         if not self.is_paused or self._stop_event.is_set():
             return
-        if self._auto_pause_reason_code != "REVIEW_APPROVAL_TIMEOUT_ESCALATED_TO_OWNER":
+        if self._auto_pause_reason_code not in (
+            "REVIEW_APPROVAL_TIMEOUT_ESCALATED_TO_OWNER",
+            "LEAD_REVIEWER_PROVIDER_FAILED",
+            "OBSERVER_REVIEW_FAILED",
+            "OBSERVER_REVIEW_INCOMPLETE",
+        ):
             return
         if not isinstance(result, dict) or result.get("ok") is not True:
             return
@@ -440,7 +445,12 @@ class ProjectOrchestrator:
             # Belt-and-suspenders: if auto-paused only due to a review wait timeout and a Live Request
             # has now arrived for that phase, clear the timeout escalation and resume automatically.
             if (
-                self._auto_pause_reason_code == "REVIEW_APPROVAL_TIMEOUT_ESCALATED_TO_OWNER"
+                self._auto_pause_reason_code in (
+                    "REVIEW_APPROVAL_TIMEOUT_ESCALATED_TO_OWNER",
+                    "LEAD_REVIEWER_PROVIDER_FAILED",
+                    "OBSERVER_REVIEW_FAILED",
+                    "OBSERVER_REVIEW_INCOMPLETE",
+                )
                 and self._auto_pause_phase_id is not None
             ):
                 try:

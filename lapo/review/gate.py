@@ -15,7 +15,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional
 from lapo.config import atomic_write_json, read_json_safe
 from lapo.mcp.identities import make_builtin_principal
 from lapo.models import utc_now_iso
-from lapo.review.journal import ActivityJournal
+from lapo.review.journal import ActivityJournal, scrub_text_for_journal
 from lapo.review.policy import ReviewPolicy
 from lapo.review.room import ReviewRoom, resolve_review_room_dir
 
@@ -173,12 +173,25 @@ class PhaseReviewGate:
     def reset_timeout_escalation(self, phase_id: int) -> bool:
         """
         Clear an `escalated_to_owner` record caused by an approval wait timeout (or before
-        reaching `max_review_cycles`) once the Executor resolves a Live Request and resubmits.
+        reaching `max_review_cycles`), or a transient provider-failure record, once the
+        Executor resolves a Live Request or the Observer Runner recovers cleanly.
         """
         reqs = self._load_approval_requests()
         key = str(int(phase_id))
         item = reqs.get(key)
-        if not isinstance(item, dict) or str(item.get("status") or "") != "escalated_to_owner":
+        if not isinstance(item, dict):
+            return False
+        status = str(item.get("status") or "")
+        failure_reason = str(item.get("observer_failure_reason") or "").strip()
+        if status == "pending_review" and failure_reason in (
+            "LEAD_REVIEWER_PROVIDER_FAILED",
+            "OBSERVER_REVIEW_FAILED",
+            "OBSERVER_REVIEW_INCOMPLETE",
+        ):
+            reqs.pop(key, None)
+            atomic_write_json(self.approval_requests_path, reqs)
+            return True
+        if status != "escalated_to_owner":
             return False
         reason = str(item.get("escalation_reason") or "").strip().lower()
         cycle = int(item.get("cycle") or 0)
@@ -366,15 +379,108 @@ class PhaseReviewGate:
                 "approval_request": req,
             }
 
-        # Trigger internal Observer Runner if configured & enabled so Reviewers + Lead inspect phase files
+        # Trigger internal Observer Runner if configured & enabled so Reviewers + Lead inspect phase files.
+        # Fail fast when an enabled internal runner cannot start or cannot enqueue the required review.
+        # A deliberately disabled internal runner remains compatible with externally connected MCP
+        # observers and the explicit owner-approval workflow.
         if self.observer_runner is not None:
+            start_error: Optional[str] = None
             try:
-                self.observer_runner.start()
+                runner_started = bool(self.observer_runner.start())
+            except Exception as exc:
+                runner_started = False
+                start_error = f"{type(exc).__name__}: {scrub_text_for_journal(str(exc), max_chars=200)}"
+
+            runner_status: Dict[str, Any] = {}
+            status_fn = getattr(self.observer_runner, "get_status", None)
+            if callable(status_fn):
+                try:
+                    value = status_fn()
+                    if isinstance(value, dict):
+                        runner_status = value
+                except Exception as exc:
+                    start_error = start_error or f"status_probe_failed: {type(exc).__name__}: {scrub_text_for_journal(str(exc), max_chars=160)}"
+
+            status_name = str(runner_status.get("status") or "").strip().lower()
+            health = {
+                "started": runner_started,
+                "status": status_name or ("running" if runner_started else "start_failed"),
+                "last_error": str(runner_status.get("last_error") or start_error or "")[:320] or None,
+                "configured_observers": list(runner_status.get("configured_observers") or []),
+                "missing_required_observers": list(runner_status.get("missing_required_observers") or []),
+            }
+            reqs = self._load_approval_requests()
+            current_req = reqs.get(str(target))
+            if isinstance(current_req, dict):
+                current_req["observer_runner_health"] = health
+                reqs[str(target)] = current_req
+                atomic_write_json(self.approval_requests_path, reqs)
+                req = dict(current_req)
+
+            if not runner_started and status_name != "disabled_by_policy":
+                req = self._load_approval_requests().get(str(target), req)
+                if isinstance(req, dict):
+                    req["observer_failure_reason"] = "OBSERVER_RUNNER_NOT_READY"
+                    reqs = self._load_approval_requests()
+                    reqs[str(target)] = req
+                    atomic_write_json(self.approval_requests_path, reqs)
+                return {
+                    "accepted": False,
+                    "mode": "pass_plus_lead_reviewer",
+                    "reason": "OBSERVER_RUNNER_NOT_READY",
+                    "message": (
+                        "The internal Observer Runner could not start, so LAPO did not enter the normal "
+                        "approval wait. Check Multi-Agent Review settings, required providers, and Vault credentials."
+                    ),
+                    "approval_request": req,
+                    "observer_runner": health,
+                }
+
+            if runner_started:
                 scheduler = getattr(self.observer_runner, "scheduler", None)
-                if scheduler is not None:
-                    scheduler.schedule(target, "phase_approval_request", immediate=True)
-            except Exception:
-                pass
+                if scheduler is None:
+                    health["status"] = "scheduler_missing"
+                    health["last_error"] = "Observer Runner started without a review scheduler."
+                    reqs = self._load_approval_requests()
+                    current_req = reqs.get(str(target))
+                    if isinstance(current_req, dict):
+                        current_req["observer_runner_health"] = health
+                        current_req["observer_failure_reason"] = "OBSERVER_REVIEW_NOT_SCHEDULED"
+                        reqs[str(target)] = current_req
+                        atomic_write_json(self.approval_requests_path, reqs)
+                        req = dict(current_req)
+                    return {
+                        "accepted": False,
+                        "mode": "pass_plus_lead_reviewer",
+                        "reason": "OBSERVER_REVIEW_NOT_SCHEDULED",
+                        "message": "Observer Runner started without a review scheduler; the phase was not sent for review.",
+                        "approval_request": req,
+                        "observer_runner": health,
+                    }
+                try:
+                    scheduled = scheduler.schedule(target, "phase_approval_request", immediate=True)
+                except Exception as exc:
+                    scheduled = False
+                    health["last_error"] = f"schedule_failed: {type(exc).__name__}: {scrub_text_for_journal(str(exc), max_chars=160)}"
+                if scheduled is False:
+                    health["status"] = "scheduling_failed"
+                    health["last_error"] = health.get("last_error") or "Observer Runner did not accept the required phase review task."
+                    reqs = self._load_approval_requests()
+                    current_req = reqs.get(str(target))
+                    if isinstance(current_req, dict):
+                        current_req["observer_runner_health"] = health
+                        current_req["observer_failure_reason"] = "OBSERVER_REVIEW_NOT_SCHEDULED"
+                        reqs[str(target)] = current_req
+                        atomic_write_json(self.approval_requests_path, reqs)
+                        req = dict(current_req)
+                    return {
+                        "accepted": False,
+                        "mode": "pass_plus_lead_reviewer",
+                        "reason": "OBSERVER_REVIEW_NOT_SCHEDULED",
+                        "message": "Observer Runner did not accept the required phase review task.",
+                        "approval_request": req,
+                        "observer_runner": health,
+                    }
 
         # Wait loop keeping local model warm while polling for Lead Reviewer approval or blocking Live Request
         start_m = time.monotonic()
@@ -452,9 +558,74 @@ class PhaseReviewGate:
                     "decision": dec,
                 }
 
-            # If the internal API ObserverRunner finished reviewing the exact current phase evidence
-            # with zero open live requests and zero pending/conflicting proposals, auto-approve cleanly
-            # on behalf of the internal Lead Reviewer so autonomous multi-phase runs proceed smoothly.
+            # A completed Runner cycle that is still incomplete/failed must not consume the full
+            # approval timeout. Fail fast only when its evidence is still current (or an explicit
+            # final-phase trigger failed before evidence could be produced).
+            if self.observer_runner is not None:
+                last_res_for_failure = getattr(self.observer_runner, "_last_result", None)
+                if (
+                    isinstance(last_res_for_failure, dict)
+                    and int(last_res_for_failure.get("phase_id") or -1) == target
+                    and str(last_res_for_failure.get("run_id") or "") == str(self.journal.run_id)
+                ):
+                    failed_status = str(last_res_for_failure.get("status") or "").strip().lower()
+                    trigger = str(last_res_for_failure.get("trigger") or "")
+                    current_result = False
+                    if failed_status in ("independent_review_pending", "cross_review_partial"):
+                        digest = str(last_res_for_failure.get("evidence_digest") or "")
+                        current_digest_fn = getattr(self.observer_runner, "_current_evidence_digest", None)
+                        try:
+                            current_digest = current_digest_fn(target) if callable(current_digest_fn) else None
+                        except Exception:
+                            current_digest = None
+                        current_result = bool(digest and current_digest and digest == current_digest)
+                    elif failed_status == "error":
+                        current_result = (
+                            "phase_approval_request" in trigger
+                            or "phase_completion_proposed" in trigger
+                        )
+                    if current_result:
+                        active_fn = getattr(self.observer_runner, "is_phase_review_active", None)
+                        try:
+                            still_active = bool(active_fn(target)) if callable(active_fn) else False
+                        except Exception:
+                            still_active = False
+                        if not still_active:
+                            lead_actor = str(req.get("lead_reviewer") or "").strip().lower()
+                            lead_key = lead_actor[9:] if lead_actor.startswith("observer:") else lead_actor
+                            observer_results = last_res_for_failure.get("observers") or {}
+                            lead_result = observer_results.get(lead_key) if isinstance(observer_results, dict) else None
+                            lead_failed = isinstance(lead_result, dict) and str(lead_result.get("status") or "").lower() == "failed"
+                            reason = (
+                                "LEAD_REVIEWER_PROVIDER_FAILED"
+                                if lead_failed
+                                else "OBSERVER_REVIEW_FAILED"
+                                if failed_status == "error"
+                                else "OBSERVER_REVIEW_INCOMPLETE"
+                            )
+                            reqs = self._load_approval_requests()
+                            current_req = reqs.get(str(target))
+                            if isinstance(current_req, dict):
+                                current_req["observer_failure_reason"] = reason
+                                reqs[str(target)] = current_req
+                                atomic_write_json(self.approval_requests_path, reqs)
+                                req = dict(current_req)
+                            return {
+                                "accepted": False,
+                                "mode": "pass_plus_lead_reviewer",
+                                "reason": reason,
+                                "message": (
+                                    "The internal Observer Runner finished this review attempt without a complete "
+                                    "required review. Inspect the Runner health and Observer results, correct the "
+                                    "provider/configuration problem, then retry the phase gate."
+                                ),
+                                "approval_request": req,
+                                "runner": last_res_for_failure,
+                            }
+
+            # If the internal API ObserverRunner finished reviewing the exact phase evidence
+            # with zero open live requests and zero pending/conflicting proposals, auto-approve only
+            # when the actual configured Lead Reviewer completed an independent review.
             if self.observer_runner is not None:
                 last_res = getattr(self.observer_runner, "_last_result", None)
                 if (
@@ -464,13 +635,99 @@ class PhaseReviewGate:
                     and str(last_res.get("run_id") or "") == str(self.journal.run_id)
                 ):
                     r_status = str(last_res.get("status") or "")
+                    if r_status in ("skipped_by_laya_tier", "no_evidence", "disabled", "configuration_error"):
+                        # A skipped or empty review is not an approval. Only treat it as the
+                        # current Gate attempt when its trigger is a final-phase review request.
+                        trigger = str(last_res.get("trigger") or "")
+                        is_gate_trigger = (
+                            "phase_approval_request" in trigger
+                            or "phase_completion_proposed" in trigger
+                        )
+                        active_fn = getattr(self.observer_runner, "is_phase_review_active", None)
+                        try:
+                            still_active = bool(active_fn(target)) if callable(active_fn) else False
+                        except Exception:
+                            still_active = False
+                        if is_gate_trigger and not still_active:
+                            reason = (
+                                "OBSERVER_REVIEW_SKIPPED_BY_LAYA_TIER"
+                                if r_status == "skipped_by_laya_tier"
+                                else "OBSERVER_REVIEW_NO_EVIDENCE"
+                                if r_status == "no_evidence"
+                                else "OBSERVER_REVIEW_RUNNER_UNAVAILABLE"
+                            )
+                            reqs = self._load_approval_requests()
+                            current_req = reqs.get(str(target))
+                            if isinstance(current_req, dict):
+                                current_req["observer_failure_reason"] = reason
+                                reqs[str(target)] = current_req
+                                atomic_write_json(self.approval_requests_path, reqs)
+                                req = dict(current_req)
+                            return {
+                                "accepted": False,
+                                "mode": "pass_plus_lead_reviewer",
+                                "reason": reason,
+                                "message": (
+                                    "The internal Observer Runner did not complete an actual review for this phase "
+                                    f"(status={r_status}). LAPO will not auto-approve this phase."
+                                ),
+                                "approval_request": req,
+                                "runner": last_res,
+                            }
                     digest_ok = False
-                    if r_status == "skipped_by_laya_tier":
-                        digest_ok = True
-                    elif r_status == "reviewed":
+                    if r_status == "reviewed":
                         cur_dig_fn = getattr(self.observer_runner, "_current_evidence_digest", None)
                         cur_dig = cur_dig_fn(target) if callable(cur_dig_fn) else last_res.get("evidence_digest")
                         digest_ok = bool(cur_dig) and cur_dig == last_res.get("evidence_digest")
+                    if digest_ok:
+                        lead_actor = str(req.get("lead_reviewer") or "").strip().lower()
+                        if lead_actor.startswith("observer:"):
+                            selected_raw = last_res.get("selected_observers") or []
+                            required_raw = last_res.get("required_observers") or []
+                            selected_actors = {
+                                str(item or "").strip().lower()
+                                if str(item or "").strip().lower().startswith("observer:")
+                                else f"observer:{str(item or '').strip().lower()}"
+                                for item in selected_raw
+                                if str(item or "").strip()
+                            }
+                            required_actors = {
+                                str(item or "").strip().lower()
+                                if str(item or "").strip().lower().startswith("observer:")
+                                else f"observer:{str(item or '').strip().lower()}"
+                                for item in required_raw
+                                if str(item or "").strip()
+                            }
+                            lead_selected = lead_actor in selected_actors
+                            lead_required = lead_actor in required_actors
+                            if not lead_selected or not lead_required:
+                                failure_reason = (
+                                    "LEAD_REVIEWER_NOT_REQUIRED"
+                                    if lead_selected and not lead_required
+                                    else "LEAD_REVIEWER_NOT_IN_REVIEW_COHORT"
+                                )
+                                reqs = self._load_approval_requests()
+                                current_req = reqs.get(str(target))
+                                if isinstance(current_req, dict):
+                                    current_req["observer_failure_reason"] = failure_reason
+                                    reqs[str(target)] = current_req
+                                    atomic_write_json(self.approval_requests_path, reqs)
+                                    req = dict(current_req)
+                                return {
+                                    "accepted": False,
+                                    "mode": "pass_plus_lead_reviewer",
+                                    "reason": failure_reason,
+                                    "message": (
+                                        f"Configured Lead Reviewer '{lead_actor}' must be both selected and required "
+                                        "for independent review of the completed phase. LAPO will not auto-approve it."
+                                    ),
+                                    "approval_request": req,
+                                    "runner": last_res,
+                                }
+                        else:
+                            # A human/admin owner must approve explicitly; a clean non-lead model
+                            # review is not a substitute for the configured owner.
+                            digest_ok = False
                     if digest_ok:
                         has_pending_props = False
                         if self.review_bridge is not None and hasattr(self.review_bridge, "get_board"):

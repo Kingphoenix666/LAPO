@@ -481,11 +481,11 @@ def scenario_s6_lead_failure_fails_closed(server: MockObserverServer, tmp: Path)
             poll_interval_s=0.05,
         )
         assert gate_res.get("accepted") is False, f"Lead failure must NOT blind-approve: {gate_res}"
-        assert gate_res.get("reason") == "REVIEW_APPROVAL_TIMEOUT_ESCALATED_TO_OWNER", f"Unexpected reason: {gate_res}"
+        assert gate_res.get("reason") == "LEAD_REVIEWER_PROVIDER_FAILED", f"Unexpected reason: {gate_res}"
         last_res = getattr(stack["runner"], "_last_result", {}) or {}
         assert last_res.get("status") == "independent_review_pending", f"Expected independent_review_pending, got {last_res}"
         return (
-            "Lead Reviewer HTTP 429 held Independent Review (no blind auto-approve) and escalated cleanly to Owner.",
+            "Lead Reviewer HTTP 429 held Independent Review (no blind auto-approve) and failed fast with LEAD_REVIEWER_PROVIDER_FAILED.",
             {"runner_status": last_res.get("status"), "gate_reason": gate_res.get("reason")},
         )
     finally:
@@ -571,13 +571,13 @@ def scenario_s8_outage_recovery_auto_resume(server: MockObserverServer, tmp: Pat
             poll_interval_s=0.05,
         )
         assert gate_res.get("accepted") is False
-        assert gate_res.get("reason") == "REVIEW_APPROVAL_TIMEOUT_ESCALATED_TO_OWNER"
+        assert gate_res.get("reason") == "LEAD_REVIEWER_PROVIDER_FAILED", f"Unexpected reason: {gate_res}"
 
-        # Simulate PhaseGate auto-pause on timeout
+        # Simulate PhaseGate auto-pause on provider outage
         orch._running = True
         orch.pause(
-            "Auto-paused: Phase 1 escalated to Owner (REVIEW_APPROVAL_TIMEOUT_ESCALATED_TO_OWNER).",
-            reason_code="REVIEW_APPROVAL_TIMEOUT_ESCALATED_TO_OWNER",
+            "Auto-paused: Phase 1 failed fast on provider outage (LEAD_REVIEWER_PROVIDER_FAILED).",
+            reason_code="LEAD_REVIEWER_PROVIDER_FAILED",
             phase_id=1,
         )
         assert orch.is_paused is True

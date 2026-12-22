@@ -317,10 +317,21 @@ def execute_phase_completion_gate(orch: Any, args: Dict[str, Any]) -> Dict[str, 
                     level="warning",
                 )
                 # Prevent local Executor from burning tokens in a tight complete_phase retry loop
-                # after escalation/timeout — pause cleanly until Owner approves or resumes.
+                # after escalation, timeout, or fail-fast observer/runner failure — pause cleanly
+                # until Owner approves, fixes providers, or Observer Runner recovers.
                 if reason_code in (
                     "REVIEW_APPROVAL_TIMEOUT_ESCALATED_TO_OWNER",
                     "REVIEW_CYCLE_LIMIT_ESCALATED_TO_OWNER",
+                    "OBSERVER_RUNNER_NOT_READY",
+                    "OBSERVER_REVIEW_NOT_SCHEDULED",
+                    "LEAD_REVIEWER_PROVIDER_FAILED",
+                    "OBSERVER_REVIEW_FAILED",
+                    "OBSERVER_REVIEW_INCOMPLETE",
+                    "OBSERVER_REVIEW_SKIPPED_BY_LAYA_TIER",
+                    "OBSERVER_REVIEW_NO_EVIDENCE",
+                    "OBSERVER_REVIEW_RUNNER_UNAVAILABLE",
+                    "LEAD_REVIEWER_NOT_REQUIRED",
+                    "LEAD_REVIEWER_NOT_IN_REVIEW_COHORT",
                 ):
                     orch.events.emit(
                         EventType.LOG,

@@ -349,11 +349,19 @@ class LapoMcpService:
                 emit_event=True,
                 idempotency_key=idempotency_key,
             )
-            return {
+            result = {
                 "file_revision_id": rec.file_revision_id,
                 "content_hash": rec.content_hash,
                 "journal_written": True,
+                "phase_id": phase_id,
             }
+            if phase_id is None:
+                result["review_warning"] = (
+                    "No active Phase Plan / phase binding was available when this MCP edit was committed. "
+                    "The revision is safely journaled, but the phase-based Observer Runner will not auto-schedule "
+                    "a review for it."
+                )
+            return result
         except Exception as err:
             return {
                 "journal_written": False,
@@ -1219,6 +1227,18 @@ class LapoMcpService:
                 if isinstance(runner_state.get("last_result"), dict)
                 else {}
             )
+            last_runner_observers: Dict[str, Dict[str, Any]] = {}
+            raw_last_observers = last_runner_res.get("observers")
+            if isinstance(raw_last_observers, dict):
+                for observer_id, observer_result in raw_last_observers.items():
+                    if not isinstance(observer_result, dict):
+                        continue
+                    last_runner_observers[str(observer_id)[:96]] = {
+                        "status": str(observer_result.get("status") or "unknown")[:64],
+                        "accepted": observer_result.get("accepted"),
+                        "returned": observer_result.get("returned"),
+                        "error": str(observer_result.get("error") or "")[:240] or None,
+                    }
 
             def _norm_obs_list(vals: Any) -> List[str]:
                 out: List[str] = []
@@ -1306,7 +1326,11 @@ class LapoMcpService:
                         if active_cycle.get("selected_observers")
                         else (last_runner_res.get("selected_observers") if runner_matches_active else [])
                     ),
-                    "required_observers": _norm_obs_list(active_cycle.get("required_observers") or []),
+                    "required_observers": _norm_obs_list(
+                        active_cycle.get("required_observers")
+                        if active_cycle.get("required_observers")
+                        else (last_runner_res.get("required_observers") if runner_matches_active else [])
+                    ),
                     "waived_observers": _norm_obs_list(
                         active_cycle.get("waived_observers")
                         if "waived_observers" in active_cycle
@@ -1318,6 +1342,26 @@ class LapoMcpService:
                     "last_runner_arbitration": last_runner_res.get("arbitration_status"),
                     "last_runner_error": runner_state.get("last_error"),
                     "last_runner_updated_utc": runner_state.get("updated_utc"),
+                    "last_runner_observers": last_runner_observers,
+                    "observer_runner": (
+                        {
+                            "status": str((runner_state.get("runner_health") or {}).get("status") or "unknown"),
+                            "policy_enabled": bool((runner_state.get("runner_health") or {}).get("policy_enabled", False)),
+                            "configured_observers": _norm_obs_list(
+                                (runner_state.get("runner_health") or {}).get("configured_observers") or []
+                            ),
+                            "required_observers": _norm_obs_list(
+                                (runner_state.get("runner_health") or {}).get("required_observers") or []
+                            ),
+                            "missing_required_observers": _norm_obs_list(
+                                (runner_state.get("runner_health") or {}).get("missing_required_observers") or []
+                            ),
+                            "last_error": str((runner_state.get("runner_health") or {}).get("last_error") or "")[:320] or None,
+                            "updated_utc": (runner_state.get("runner_health") or {}).get("updated_utc"),
+                        }
+                        if isinstance(runner_state.get("runner_health"), dict)
+                        else None
+                    ),
                     "phase_gate": (
                         {
                             "phase_id": active_gate_req.get("phase_id"),
@@ -1328,6 +1372,8 @@ class LapoMcpService:
                             "final_verification_only": active_gate_req.get("final_verification_only"),
                             "escalation_reason": active_gate_req.get("escalation_reason"),
                             "lead_reviewer": active_gate_req.get("lead_reviewer"),
+                            "observer_failure_reason": active_gate_req.get("observer_failure_reason"),
+                            "observer_runner_health": active_gate_req.get("observer_runner_health"),
                             "requested_utc": active_gate_req.get("requested_utc"),
                         }
                         if active_gate_req is not None

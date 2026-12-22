@@ -1276,6 +1276,95 @@ def test_full_file_evidence_truncation_markers_active_cycle_bridge_and_majority_
 
 
 
+def test_pass_plus_lead_reviewer_is_included_in_laya_cohort(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    orch = tmp_path / "orch_required_lead"
+    orch.mkdir()
+    policy = {
+        "multi_agent_review": {
+            "enabled": True,
+            "required_independent_observers": ["observer:peer"],
+            "review_room": {
+                "enabled": True,
+                "independent_first": True,
+                "allow_observer_discussion": True,
+                "workspace_isolation": True,
+            },
+            "review_gate": {
+                "mode": "pass_plus_lead_reviewer",
+                "lead_reviewer_actor_id": "observer:lead",
+            },
+            "observer_runner": {
+                "enabled": True,
+                "providers": {
+                    "peer": {
+                        "enabled": True,
+                        "provider_type": "openai",
+                        "model": "peer-model",
+                        "credential_key_id": "peer-key",
+                        "laya_tiers": ["COMPLEX"],
+                    },
+                    "lead": {
+                        "enabled": True,
+                        "provider_type": "openai",
+                        "model": "lead-model",
+                        "credential_key_id": "lead-key",
+                        "laya_tiers": ["NORMAL"],
+                    },
+                },
+            },
+        }
+    }
+    (orch / "review_policy.json").write_text(json.dumps(policy), encoding="utf-8")
+    journal = ActivityJournal(orch / "review_journal", project_id="required-lead")
+    journal.record_file_revision(
+        "src/core.py",
+        operation="write",
+        new_content="def answer():\\n    return 42\\n",
+        phase_id=1,
+        actor_id="executor:local",
+        emit_event=True,
+    )
+
+    class _CleanProvider:
+        last_route = "mock"
+        last_usage: Dict[str, int] = {}
+
+        def complete_json(self, _system: str, _prompt: str, **_kwargs: Any) -> Dict[str, Any]:
+            return {"summary": "clean", "findings": []}
+
+    runner = ObserverRunner(
+        orchestrator_dir=orch,
+        journal=journal,
+        review_bridge=SimpleNamespace(
+            evaluate_and_enqueue=lambda **_kwargs: {"status": "ok", "enqueue_status": "none"}
+        ),
+        runtime_config=SimpleNamespace(route_api_via_proxy=False),
+        credential_store=object(),
+        get_phase_complexity=lambda pid: "COMPLEX" if int(pid) == 1 else None,
+    )
+    monkeypatch.setattr(runner, "_provider", lambda _observer_id, config=None: _CleanProvider())
+
+    result = runner._review_phase(1, reason="manual")
+
+    assert result["status"] == "reviewed"
+    assert set(result["selected_observers"]) == {"peer", "lead"}
+    assert "observer:lead" in result["required_observers"]
+
+    # Without a Laya tier, the configured Lead must still be a required independent reviewer.
+    journal.record_file_revision(
+        "src/ui.py",
+        operation="write",
+        new_content="def render():\\n    return 'ok'\\n",
+        phase_id=2,
+        actor_id="executor:local",
+        emit_event=True,
+    )
+    no_tier_result = runner._review_phase(2, reason="manual")
+    assert no_tier_result["status"] == "reviewed"
+    assert "observer:lead" in no_tier_result["required_observers"]
+
+
+
 
 
 

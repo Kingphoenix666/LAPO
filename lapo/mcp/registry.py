@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import os
 import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Sequence, Tuple
@@ -388,6 +389,17 @@ class MultiWorkspaceMcpRegistry:
         eff_principal = principal if principal is not None else get_current_mcp_principal()
         with self._lock:
             self._reload_from_disk_locked(force=False)
+            primary_alias: Optional[str] = None
+            if self._fallback_primary is not None:
+                primary_path = os.path.normcase(os.path.normpath(str(self._fallback_primary.workspace_dir)))
+                primary_alias = next(
+                    (
+                        alias for alias, entry in self._entries.items()
+                        if entry.enabled
+                        and os.path.normcase(os.path.normpath(str(entry.workspace_dir))) == primary_path
+                    ),
+                    None,
+                )
             items: List[Dict[str, Any]] = []
             for alias, entry in self._entries.items():
                 if eff_principal is not None and not eff_principal.can_access_workspace(alias):
@@ -403,6 +415,7 @@ class MultiWorkspaceMcpRegistry:
                         "exists": entry.workspace_dir.is_dir(),
                         "enabled": entry.enabled,
                         "is_default": alias == self._default_alias,
+                        "is_primary": alias == primary_alias,
                         "rule_name": rule.name,
                         "rule_label": rule.label,
                         "rule_summary": rule.summary_badge(),
@@ -429,10 +442,30 @@ class MultiWorkspaceMcpRegistry:
                 }
                 for name, prof in list_all_rule_profiles(self._custom_rules).items()
             }
+            primary_visible = primary_alias if primary_alias in visible_aliases else None
+            default_mismatch = bool(primary_visible and default_ws and primary_visible != default_ws)
+            routing_warning = (
+                {
+                    "code": "MCP_DEFAULT_DIFFERS_FROM_PRIMARY_WORKSPACE",
+                    "message": (
+                        f"MCP default workspace '{default_ws}' differs from the server's primary workspace "
+                        f"'{primary_visible}'. Specify workspace='{primary_visible}' explicitly when targeting "
+                        "the server's primary LAPO workspace; the configured default has not been changed."
+                    ),
+                    "default_workspace": default_ws,
+                    "primary_workspace": primary_visible,
+                    "recommended_workspace": primary_visible,
+                }
+                if default_mismatch
+                else None
+            )
             return {
                 "ok": True,
                 "registry_revision": self.registry_revision,
                 "default_workspace": default_ws,
+                "primary_workspace": primary_visible,
+                "default_workspace_matches_primary": (not default_mismatch) if primary_visible else None,
+                "workspace_routing_warning": routing_warning,
                 "total_workspaces": len(items),
                 "workspaces": items,
                 "available_rules": rules_meta,

@@ -287,6 +287,8 @@ def test_pass_plus_lead_reviewer_final_verification_approves_clean_fix_and_escal
             "phase_id": 3,
             "run_id": journal.run_id,
             "laya_tier": "COMPLEX",
+            "selected_observers": ["lead"],
+            "required_observers": ["observer:lead"],
             "evidence_digest": "dig_v3",
         },
         _current_evidence_digest=lambda _pid: "dig_v3",
@@ -615,6 +617,8 @@ def test_gate_extends_timeout_while_runner_active_and_orchestrator_auto_resumes_
             "phase_id": 1,
             "run_id": orch.activity_journal.run_id,
             "laya_tier": "COMPLEX",
+            "selected_observers": ["lead"],
+            "required_observers": ["observer:lead"],
             "evidence_digest": "dig_live",
         }
         state["active"] = False
@@ -708,6 +712,23 @@ def test_mcp_status_does_not_leak_previous_phase_or_digest_review_fields(tmp_pat
                     "quorum_waived_observers": ["lightning"],
                     "evidence_digest": "dig_phase1",
                     "arbitration_status": "none",
+                    "observers": {
+                        "gemini": {
+                            "status": "failed",
+                            "accepted": 0,
+                            "returned": 0,
+                            "error": "http_401: provider authentication failed",
+                        }
+                    },
+                },
+                "runner_health": {
+                    "status": "missing_required_providers",
+                    "policy_enabled": True,
+                    "configured_observers": ["observer:gpt"],
+                    "required_observers": ["observer:gpt", "observer:gemini"],
+                    "missing_required_observers": ["observer:gemini"],
+                    "last_error": "missing observer:gemini",
+                    "updated_utc": "2026-12-22T10:00:00+00:00",
                 },
             }
         ),
@@ -724,6 +745,11 @@ def test_mcp_status_does_not_leak_previous_phase_or_digest_review_fields(tmp_pat
     assert rev["waived_observers"] == []
     assert rev["last_runner_phase_id"] == 1
     assert rev["last_runner_evidence_digest"] == "dig_phase1"
+    assert rev["observer_runner"]["status"] == "missing_required_providers"
+    assert rev["observer_runner"]["configured_observers"] == ["observer:gpt"]
+    assert rev["observer_runner"]["missing_required_observers"] == ["observer:gemini"]
+    assert rev["last_runner_observers"]["gemini"]["status"] == "failed"
+    assert rev["last_runner_observers"]["gemini"]["error"].startswith("http_401")
 
 
 def test_main_window_syncs_pause_resume_buttons_on_auto_pause() -> None:
@@ -755,4 +781,430 @@ def test_main_window_syncs_pause_resume_buttons_on_auto_pause() -> None:
     LapoMainWindow._sync_pause_resume_buttons(fake_win)
     assert fake_win.btn_pause.cget("state") == "normal"
     assert fake_win.btn_resume_run.cget("state") == "disabled"
+
+ 
+ 
+def test_observer_runner_persists_missing_required_provider_health(tmp_path: Path) -> None:
+    orch = tmp_path / "orch_health"
+    orch.mkdir()
+    policy = {
+        "multi_agent_review": {
+            "enabled": True,
+            "required_independent_observers": ["observer:gpt", "observer:gemini"],
+            "review_room": {"enabled": True, "independent_first": True, "workspace_isolation": True},
+            "observer_runner": {
+                "enabled": True,
+                "providers": {
+                    "gpt": {
+                        "enabled": True,
+                        "provider_type": "openai",
+                        "model": "fake-gpt",
+                        "credential_key_id": "fake-gpt-key",
+                    }
+                },
+            },
+        }
+    }
+    (orch / "review_policy.json").write_text(json.dumps(policy), encoding="utf-8")
+    runner = ObserverRunner(
+        orchestrator_dir=orch,
+        journal=ActivityJournal(orch / "review_journal", project_id="runner-health"),
+        review_bridge=SimpleNamespace(),
+        runtime_config=SimpleNamespace(route_api_via_proxy=False),
+        credential_store=object(),
+    )
+
+    assert runner.start() is False
+    state = json.loads((orch / "observer_runner_state.json").read_text(encoding="utf-8"))
+    health = state["runner_health"]
+    assert health["status"] == "missing_required_providers"
+    assert health["missing_required_observers"] == ["observer:gemini"]
+    assert "observer:gemini" in str(health["last_error"])
+    status = runner.get_status()
+    assert status["status"] == "missing_required_providers"
+    assert status["runner_health"]["status"] == "missing_required_providers"
+
+
+def test_review_gate_fails_fast_when_internal_runner_cannot_start(tmp_path: Path) -> None:
+    orch = tmp_path / "orch_gate_start_failure"
+    orch.mkdir()
+    policy = {
+        "multi_agent_review": {
+            "enabled": True,
+            "required_independent_observers": ["observer:lead"],
+            "review_room": {"enabled": True, "independent_first": True, "workspace_isolation": True},
+            "review_gate": {
+                "mode": "pass_plus_lead_reviewer",
+                "lead_reviewer_actor_id": "observer:lead",
+                "approval_timeout_s": 60,
+            },
+        }
+    }
+    (orch / "review_policy.json").write_text(json.dumps(policy), encoding="utf-8")
+    journal = ActivityJournal(orch / "review_journal", project_id="gate-start-failure", run_id="run_gate_failure")
+    journal.record_file_revision(
+        "src/index.js", operation="write", new_content="export const ok = true;\\n", phase_id=1
+    )
+
+    fake_runner = SimpleNamespace(
+        scheduler=None,
+        start=lambda: False,
+        get_status=lambda: {
+            "ok": False,
+            "status": "missing_required_providers",
+            "last_error": "observer:lead is not configured",
+            "configured_observers": [],
+            "missing_required_observers": ["observer:lead"],
+        },
+    )
+    gate = PhaseReviewGate(orch, journal=journal, review_bridge=None, observer_runner=fake_runner)
+    started = time.monotonic()
+    result = gate.wait_for_lead_reviewer_approval(
+        1,
+        summary="Phase complete",
+        has_open_live_requests=lambda: False,
+        poll_interval_s=0.01,
+    )
+    elapsed = time.monotonic() - started
+
+    assert result["accepted"] is False
+    assert result["reason"] == "OBSERVER_RUNNER_NOT_READY"
+    assert result["observer_runner"]["status"] == "missing_required_providers"
+    assert elapsed < 1.0
+    request = gate.list_approval_requests()[0]
+    assert request["observer_runner_health"]["status"] == "missing_required_providers"
+    assert request["observer_failure_reason"] == "OBSERVER_RUNNER_NOT_READY"
+
+
+def test_review_gate_does_not_auto_approve_laya_skipped_review(tmp_path: Path) -> None:
+    orch = tmp_path / "orch_gate_laya_skip"
+    orch.mkdir()
+    policy = {
+        "multi_agent_review": {
+            "enabled": True,
+            "required_independent_observers": ["observer:lead"],
+            "review_room": {"enabled": True, "independent_first": True, "workspace_isolation": True},
+            "review_gate": {
+                "mode": "pass_plus_lead_reviewer",
+                "lead_reviewer_actor_id": "observer:lead",
+                "approval_timeout_s": 60,
+            },
+        }
+    }
+    (orch / "review_policy.json").write_text(json.dumps(policy), encoding="utf-8")
+    journal = ActivityJournal(orch / "review_journal", project_id="gate-laya-skip", run_id="run_gate_laya")
+    journal.record_file_revision(
+        "src/index.js", operation="write", new_content="export const ok = true;\\n", phase_id=1
+    )
+    fake_runner = SimpleNamespace(
+        _last_result={
+            "ok": True,
+            "status": "skipped_by_laya_tier",
+            "phase_id": 1,
+            "run_id": journal.run_id,
+            "laya_tier": "COMPLEX",
+            "selected_observers": [],
+            "trigger": "phase_approval_request",
+        },
+        start=lambda: True,
+        scheduler=SimpleNamespace(schedule=lambda *_a, **_kw: True),
+        get_status=lambda: {"ok": True, "status": "running", "configured_observers": ["observer:lead"]},
+    )
+    gate = PhaseReviewGate(orch, journal=journal, review_bridge=None, observer_runner=fake_runner)
+    result = gate.wait_for_lead_reviewer_approval(
+        1,
+        summary="Phase complete",
+        has_open_live_requests=lambda: False,
+        poll_interval_s=0.01,
+    )
+
+    assert result["accepted"] is False
+    assert result["reason"] == "OBSERVER_REVIEW_SKIPPED_BY_LAYA_TIER"
+    assert not gate.decisions_path.exists()
+
+
+def test_mcp_revision_without_phase_plan_returns_review_warning(tmp_path: Path) -> None:
+    ws = tmp_path / "ws_without_plan"
+    ws.mkdir()
+    cfg = RuntimeConfig(workspace_dir=ws)
+    cfg.ensure_orchestrator_dirs()
+    service = LapoMcpService(ws, principal=make_builtin_principal("admin"))
+
+    result = service._record_mcp_file_revision(
+        cfg,
+        "src/demo.py",
+        operation="mcp_write",
+        new_content="print('ok')\\n",
+        previous_content=None,
+    )
+
+    assert result["journal_written"] is True
+    assert result["phase_id"] is None
+    assert "will not auto-schedule" in result["review_warning"]
+
+ 
+ 
+def test_review_gate_fails_fast_for_current_lead_provider_failure(tmp_path: Path) -> None:
+    orch = tmp_path / "orch_provider_failure"
+    orch.mkdir()
+    policy = {
+        "multi_agent_review": {
+            "enabled": True,
+            "required_independent_observers": ["observer:lead"],
+            "review_room": {"enabled": True, "independent_first": True, "workspace_isolation": True},
+            "review_gate": {
+                "mode": "pass_plus_lead_reviewer",
+                "lead_reviewer_actor_id": "observer:lead",
+                "approval_timeout_s": 60,
+            },
+        }
+    }
+    (orch / "review_policy.json").write_text(json.dumps(policy), encoding="utf-8")
+    journal = ActivityJournal(orch / "review_journal", project_id="gate-provider-failure", run_id="run_provider_failure")
+    journal.record_file_revision(
+        "src/index.js", operation="write", new_content="export const ok = true;\\n", phase_id=1
+    )
+    failed_result = {
+        "ok": True,
+        "status": "independent_review_pending",
+        "phase_id": 1,
+        "run_id": journal.run_id,
+        "evidence_digest": "digest-current",
+        "trigger": "phase_approval_request",
+        "selected_observers": ["lead"],
+        "observers": {
+            "lead": {"status": "failed", "error": "http_401: provider authentication failed"}
+        },
+    }
+    fake_runner = SimpleNamespace(
+        _last_result=failed_result,
+        start=lambda: True,
+        scheduler=SimpleNamespace(schedule=lambda *_a, **_kw: True),
+        get_status=lambda: {"ok": True, "status": "running", "configured_observers": ["observer:lead"]},
+        _current_evidence_digest=lambda _phase: "digest-current",
+        is_phase_review_active=lambda _phase: False,
+    )
+    gate = PhaseReviewGate(orch, journal=journal, review_bridge=None, observer_runner=fake_runner)
+    started = time.monotonic()
+    result = gate.wait_for_lead_reviewer_approval(
+        1,
+        summary="Phase complete",
+        has_open_live_requests=lambda: False,
+        poll_interval_s=0.01,
+    )
+
+    assert result["accepted"] is False
+    assert result["reason"] == "LEAD_REVIEWER_PROVIDER_FAILED"
+    assert result["runner"]["evidence_digest"] == "digest-current"
+    assert time.monotonic() - started < 1.0
+
+
+def test_scheduled_runner_exception_is_persisted_as_review_error(tmp_path: Path) -> None:
+    orch = tmp_path / "orch_scheduled_exception"
+    orch.mkdir()
+    policy = {
+        "multi_agent_review": {
+            "enabled": True,
+            "required_independent_observers": ["observer:gpt"],
+            "review_room": {"enabled": True, "independent_first": True, "workspace_isolation": True},
+            "review_gate": {
+                "mode": "pass_plus_lead_reviewer",
+                "lead_reviewer_actor_id": "observer:gpt",
+            },
+            "observer_runner": {
+                "enabled": True,
+                "providers": {
+                    "gpt": {
+                        "enabled": True,
+                        "provider_type": "openai",
+                        "model": "fake-model",
+                        "credential_key_id": "fake-key",
+                    }
+                },
+            },
+        }
+    }
+    (orch / "review_policy.json").write_text(json.dumps(policy), encoding="utf-8")
+    journal = ActivityJournal(orch / "review_journal", project_id="scheduled-exception", run_id="run_scheduled_exception")
+    runner = ObserverRunner(
+        orchestrator_dir=orch,
+        journal=journal,
+        review_bridge=SimpleNamespace(),
+        runtime_config=SimpleNamespace(route_api_via_proxy=False),
+        credential_store=object(),
+    )
+
+    def fail_run(*_args: Any, **_kwargs: Any) -> Dict[str, Any]:
+        raise RuntimeError("simulated runner failure")
+
+    runner.run_phase = fail_run  # type: ignore[method-assign]
+    runner._run_scheduled(1, "phase_approval_request")
+
+    state = json.loads((orch / "observer_runner_state.json").read_text(encoding="utf-8"))
+    assert state["last_result"]["status"] == "error"
+    assert state["last_result"]["phase_id"] == 1
+    assert state["runner_health"]["status"] == "error"
+    assert "simulated runner failure" in state["runner_health"]["last_error"]
+    assert runner.get_status()["runner_health"]["status"] == "error"
+
+
+
+def test_review_gate_fails_fast_when_runner_rejects_review_schedule(tmp_path: Path) -> None:
+    orch = tmp_path / "orch_scheduler_reject"
+    orch.mkdir()
+    policy = {
+        "multi_agent_review": {
+            "enabled": True,
+            "required_independent_observers": ["observer:lead"],
+            "review_room": {"enabled": True, "independent_first": True, "workspace_isolation": True},
+            "review_gate": {
+                "mode": "pass_plus_lead_reviewer",
+                "lead_reviewer_actor_id": "observer:lead",
+                "approval_timeout_s": 60,
+            },
+        }
+    }
+    (orch / "review_policy.json").write_text(json.dumps(policy), encoding="utf-8")
+    journal = ActivityJournal(orch / "review_journal", project_id="gate-scheduler-reject", run_id="run_scheduler_reject")
+    journal.record_file_revision(
+        "src/index.js", operation="write", new_content="export const ok = true;\\n", phase_id=1
+    )
+    fake_runner = SimpleNamespace(
+        start=lambda: True,
+        scheduler=SimpleNamespace(schedule=lambda *_a, **_kw: False),
+        get_status=lambda: {
+            "ok": True,
+            "status": "running",
+            "configured_observers": ["observer:lead"],
+            "missing_required_observers": [],
+        },
+    )
+    gate = PhaseReviewGate(orch, journal=journal, review_bridge=None, observer_runner=fake_runner)
+    started = time.monotonic()
+    result = gate.wait_for_lead_reviewer_approval(
+        1,
+        summary="Phase complete",
+        has_open_live_requests=lambda: False,
+        poll_interval_s=0.01,
+    )
+
+    assert result["accepted"] is False
+    assert result["reason"] == "OBSERVER_REVIEW_NOT_SCHEDULED"
+    assert result["observer_runner"]["status"] == "scheduling_failed"
+    assert time.monotonic() - started < 1.0
+    request = gate.list_approval_requests()[0]
+    assert request["observer_runner_health"]["status"] == "scheduling_failed"
+    assert request["observer_failure_reason"] == "OBSERVER_REVIEW_NOT_SCHEDULED"
+
+
+def test_review_gate_does_not_accept_lead_selected_but_not_required(tmp_path: Path) -> None:
+    orch = tmp_path / "orch_lead_not_required"
+    orch.mkdir()
+    policy = {
+        "multi_agent_review": {
+            "enabled": True,
+            "required_independent_observers": ["observer:lead"],
+            "review_room": {"enabled": True, "independent_first": True, "workspace_isolation": True},
+            "review_gate": {
+                "mode": "pass_plus_lead_reviewer",
+                "lead_reviewer_actor_id": "observer:lead",
+                "approval_timeout_s": 60,
+            },
+        }
+    }
+    (orch / "review_policy.json").write_text(json.dumps(policy), encoding="utf-8")
+    journal = ActivityJournal(orch / "review_journal", project_id="gate-lead-not-required", run_id="run_lead_not_required")
+    journal.record_file_revision(
+        "src/index.js", operation="write", new_content="export const ok = true;\\n", phase_id=1
+    )
+    fake_runner = SimpleNamespace(
+        _last_result={
+            "ok": True,
+            "status": "reviewed",
+            "phase_id": 1,
+            "run_id": journal.run_id,
+            "trigger": "phase_approval_request",
+            "selected_observers": ["lead"],
+            "required_observers": [],
+            "evidence_digest": "digest-current",
+            "observers": {"lead": {"status": "completed", "accepted": 0, "returned": 0}},
+        },
+        start=lambda: True,
+        scheduler=SimpleNamespace(schedule=lambda *_a, **_kw: True),
+        get_status=lambda: {"ok": True, "status": "running", "configured_observers": ["observer:lead"]},
+        _current_evidence_digest=lambda _phase: "digest-current",
+        is_phase_review_active=lambda _phase: False,
+    )
+    gate = PhaseReviewGate(orch, journal=journal, review_bridge=None, observer_runner=fake_runner)
+    result = gate.wait_for_lead_reviewer_approval(
+        1,
+        summary="Phase complete",
+        has_open_live_requests=lambda: False,
+        poll_interval_s=0.01,
+    )
+
+    assert result["accepted"] is False
+    assert result["reason"] == "LEAD_REVIEWER_NOT_REQUIRED"
+    assert gate.list_approval_requests()[0]["observer_failure_reason"] == "LEAD_REVIEWER_NOT_REQUIRED"
+
+
+def test_runner_no_evidence_includes_run_id_and_gate_fails_fast(tmp_path: Path) -> None:
+    orch = tmp_path / "orch_no_evidence"
+    orch.mkdir()
+    policy = {
+        "multi_agent_review": {
+            "enabled": True,
+            "required_independent_observers": ["observer:lead"],
+            "review_room": {"enabled": True, "independent_first": True, "workspace_isolation": True},
+            "review_gate": {
+                "mode": "pass_plus_lead_reviewer",
+                "lead_reviewer_actor_id": "observer:lead",
+                "approval_timeout_s": 60,
+            },
+            "observer_runner": {
+                "enabled": True,
+                "providers": {
+                    "lead": {
+                        "enabled": True,
+                        "provider_type": "openai",
+                        "model": "fake-lead",
+                        "credential_key_id": "fake-lead-key",
+                    }
+                },
+            },
+        }
+    }
+    (orch / "review_policy.json").write_text(json.dumps(policy), encoding="utf-8")
+    journal = ActivityJournal(orch / "review_journal", project_id="gate-no-evidence", run_id="run_no_evidence")
+    runner = ObserverRunner(
+        orchestrator_dir=orch,
+        journal=journal,
+        review_bridge=SimpleNamespace(),
+        runtime_config=SimpleNamespace(route_api_via_proxy=False),
+        credential_store=object(),
+    )
+    no_ev = runner._review_phase(1, reason="phase_approval_request")
+    assert no_ev["status"] == "no_evidence"
+    assert no_ev["run_id"] == "run_no_evidence"
+
+    fake_runner = SimpleNamespace(
+        _last_result=no_ev,
+        start=lambda: True,
+        scheduler=SimpleNamespace(schedule=lambda *_a, **_kw: True),
+        get_status=lambda: {"ok": True, "status": "running", "configured_observers": ["observer:lead"]},
+        is_phase_review_active=lambda _phase: False,
+    )
+    gate = PhaseReviewGate(orch, journal=journal, review_bridge=None, observer_runner=fake_runner)
+    started = time.monotonic()
+    result = gate.wait_for_lead_reviewer_approval(
+        1,
+        summary="Phase complete",
+        has_open_live_requests=lambda: False,
+        poll_interval_s=0.01,
+    )
+
+    assert result["accepted"] is False
+    assert result["reason"] == "OBSERVER_REVIEW_NO_EVIDENCE"
+    assert time.monotonic() - started < 1.0
+    assert gate.list_approval_requests()[0]["observer_failure_reason"] == "OBSERVER_REVIEW_NO_EVIDENCE"
 

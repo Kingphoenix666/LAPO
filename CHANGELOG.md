@@ -2,6 +2,30 @@
 All notable changes to **LAPO (Local AI Project Orchestrator)** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ---
+## [1.6.2] - 2026-12-22
+> Reliability release focused on deterministic multi-agent phase review, fail-fast Reviewer health checks, and honest review-state reporting. No changes to Observer role security boundaries or TeamHub trust model.
+
+### Fixed
+- **Review Gate Startup & Scheduling (lapo/review/gate.py):** The required Lead Reviewer gate now checks the internal Observer Runner startup result and scheduler acceptance. Missing required providers, invalid runner configuration, and scheduling failures return an actionable error immediately instead of consuming the full approval timeout; failure reasons are persisted on the approval request and surfaced in MCP status.
+- **No False Approval for Skipped Reviews (lapo/review/gate.py):** skipped_by_laya_tier, no_evidence, disabled, and configuration-error outcomes can no longer satisfy pass_plus_lead_reviewer. Automatic approval requires a completed reviewed result with an unchanged evidence digest and no pending blocking proposals.
+- **Lead Reviewer Cohort Integrity (lapo/review/runner.py, lapo/review/gate.py):** When pass_plus_lead_reviewer is enabled, a configured Lead Reviewer is retained in the phase's Laya-selected cohort and added to that cohort's independent-review requirements. Automatic Gate approval now requires the Lead to be both selected and explicitly required in the completed review result; an advisory-only Lead cannot satisfy the gate.
+- **MCP Phase-Binding Diagnostics (lapo/mcp/service.py):** MCP file revisions now return their assigned phase_id; writes made without an active Phase Plan return a clear warning that the phase-based Observer Runner will not auto-schedule them.
+- **Multi-Workspace Routing Diagnostics (lapo/mcp/registry.py):** `lapo_list_workspaces` now identifies the server's primary workspace separately from the configured default and emits a structured warning/recommended alias when they differ. The configured default is never changed automatically.
+- **Observer Runner Health Observability (lapo/review/runner.py, lapo/mcp/service.py):** Safe startup health (running, disabled, missing required providers, or configuration failure), configured/required/missing observer IDs, per-observer results, and a redacted error summary are persisted and surfaced through lapo_get_status.
+- **Provider Failure & Partial Review Recovery (lapo/review/runner.py, lapo/review/gate.py):** Scheduled Runner exceptions are persisted as phase-scoped failures; current-digest incomplete or partial review results and Lead Provider failures now stop the Gate with actionable diagnostics instead of waiting for the approval timeout. Per-observer outcome summaries are exposed through MCP status.
+
+### Added
+- Regression coverage for missing-provider health persistence, fast failure when the Observer Runner cannot start, rejection of Laya-skipped auto-approval, Lead Reviewer retention across Laya tiers, MCP phase-binding warnings, and MCP health visibility.
+
+### Verification
+- **Full Automated Python Suite (`pytest -q`):** `498 passed, 8 skipped, 0 failed`.
+- **TeamHub Local TLS 1.3 & Security Smoke (`python -m tools.team_smoke`):** `12/12 PASSED`.
+- **Observer Fault-Injection Smoke (`python -m tools.observer_smoke --mode mock`):** `9/9 PASSED`.
+- **VS Code Extension (`typecheck`, `npm test`, `npm run build`):** `12/12 PASSED` (extension version remains `1.6.0`).
+- **Package Smoke (wheel/sdist + isolated venv install/import):** `passed` (`lapo.__version__ == "1.6.2"`).
+- **Live Strata 0.2.38 / Qwen4 E2E:** optional live verification not run in this automated build.
+
+---
 ## [1.6.1] - 2026-12-21
 > Maintenance release focused strictly on **official Strata (`v0.2.36`)** and **Strata-HotRod (`quad.v3.1`)** telemetry normalization and compatibility regression coverage. No new inference engine, no HotRod engine porting, and no changes to LAPO's core orchestration, TeamHub, MCP, or security models.
 
