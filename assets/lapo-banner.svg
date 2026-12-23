@@ -28,7 +28,7 @@
   
   <text x="340" y="138" fill="#f8fafc" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="72" font-weight="800" letter-spacing="4">LAPO</text>
   <rect x="570" y="92" width="116" height="40" rx="20" fill="#1e293b" stroke="#6366f1" stroke-width="2" />
-  <text x="628" y="119" text-anchor="middle" fill="#a5b4fc" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="20" font-weight="700">v1.6.2</text>
+  <text x="628" y="119" text-anchor="middle" fill="#a5b4fc" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="20" font-weight="700">v1.6.3</text>
 
   <text x="342" y="188" fill="#cbd5e1" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="26" font-weight="500">
     Local AI Project Orchestrator

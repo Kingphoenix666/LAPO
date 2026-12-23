@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "local-ai-project-orchestrator"
-version = "1.6.2"
+version = "1.6.3"
 description = "Local AI Project Orchestrator (LAPO) — Multi-phase supervisory execution engine for local LLMs (Strata & OpenAI-compatible APIs)."
 readme = "README.md"
 requires-python = ">=3.10"

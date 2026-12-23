@@ -677,6 +677,33 @@ class BackupConfig:
         )
 
 
+def state_dir_has_runtime_artifacts(state_dir: Path) -> bool:
+    """Return True if `state_dir` contains actual execution, telemetry, report, or review state."""
+    if not state_dir.is_dir():
+        return False
+    for name in (
+        "usage.json",
+        "phase_execution_plan.json",
+        "state.json",
+        "journal.json",
+        "locks.json",
+        "observer_runner_state.json",
+        "phase_approval_requests.json",
+    ):
+        if (state_dir / name).is_file():
+            return True
+    if (state_dir / "review_journal" / "activity.jsonl").is_file():
+        return True
+    reports_dir = state_dir / "reports"
+    if reports_dir.is_dir():
+        try:
+            if any(p.is_file() for p in reports_dir.iterdir()):
+                return True
+        except OSError:
+            pass
+    return False
+
+
 @dataclass
 class StateStorageConfig:
     """
@@ -717,8 +744,11 @@ class StateStorageConfig:
             return ws / ".orchestrator"
         external = get_lapo_data_dir() / "state" / compute_workspace_project_id(ws)
         legacy = ws / ".orchestrator"
-        if not external.exists() and legacy.is_dir():
-            return legacy
+        if legacy.is_dir():
+            if not external.exists():
+                return legacy
+            if not state_dir_has_runtime_artifacts(external) and state_dir_has_runtime_artifacts(legacy):
+                return legacy
         return external
 
     def validate_against_workspace(self, workspace_dir: Path) -> Path:

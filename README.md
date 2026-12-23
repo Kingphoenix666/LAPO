@@ -4,10 +4,10 @@
 
 <p align="center"><strong>Long-horizon, phase-gated autonomous coding orchestrator with Multi-Agent Review, TeamHub TLS 1.3 Collaboration, MCP Server &amp; VS Code Thin Client</strong></p>
 
-<p align="center"><a href="https://github.com/Kingphoenix666/LAPO/releases/tag/v1.6.2"><img src="https://img.shields.io/badge/Release-v1.6.2-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-498%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI%20%2B%20MCP-0F766E?style=flat-square" alt="Interface" /></a></p>
+<p align="center"><a href="https://github.com/Kingphoenix666/LAPO/releases/tag/v1.6.3"><img src="https://img.shields.io/badge/Release-v1.6.3-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-501%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI%20%2B%20MCP-0F766E?style=flat-square" alt="Interface" /></a></p>
 
 <p align="center">
-  <code>498 passed · 8 skipped · 0 failed</code> &nbsp;·&nbsp;
+  <code>501 passed · 8 skipped · 0 failed</code> &nbsp;·&nbsp;
   <code>TeamHub TLS 1.3 Smoke: 12/12</code> &nbsp;·&nbsp;
   <code>Observer Smoke: 9/9</code> &nbsp;·&nbsp;
   <code>VS Code Tests: 12/12</code>
@@ -17,7 +17,7 @@
   <strong>English</strong> &nbsp;|&nbsp;
   <a href="README.fa.md"><strong>فارسی (Persian)</strong></a> &nbsp;|&nbsp;
   <a href="CHANGELOG.md"><strong>Changelog</strong></a> &nbsp;|&nbsp;
-  <a href="docs/releases/v1.6.2.md"><strong>v1.6.2 Release Notes</strong></a> &nbsp;|&nbsp;
+  <a href="docs/releases/v1.6.3.md"><strong>v1.6.3 Release Notes</strong></a> &nbsp;|&nbsp;
   <a href="docs/MULTI_AGENT_REVIEW_GUIDE.md"><strong>Multi-Agent Guide</strong></a> &nbsp;|&nbsp;
   <a href="docs/benchmarks/laya-validation.md"><strong>Laya Benchmark</strong></a> &nbsp;|&nbsp;
   <a href="SECURITY.md"><strong>Security</strong></a>
@@ -37,7 +37,7 @@ Local OpenAI-compatible LLMs (**Strata Engine**, **llama.cpp**, **Ollama**, **LM
 
 ```mermaid
 flowchart LR
-    subgraph Host["Host Machine — LAPO Core v1.6.2"]
+    subgraph Host["Host Machine — LAPO Core v1.6.3"]
         Exec["Primary Executor LLM<br/>Strata / llama.cpp / Ollama / LM Studio"]
         Core["LAPO Orchestrator<br/>Phase Gates · Atomic Patch · SHA-256 Locks · Snapshots"]
         Laya["Laya CPU Sidecar — Optional<br/>Adaptive Effort · PowerShell Guard"]
@@ -78,6 +78,17 @@ flowchart LR
 
 ---
 
+## What's New in v1.6.3 (Hotfix)
+
+LAPO 1.6.3 is a focused hotfix release on top of v1.6.2 resolving MCP state-directory resolution drift:
+
+- **Automatic State-Directory Fallback:** When an external `state_dir` in `mcp_registry.json` or `LAPO_DATA_DIR` contains no runtime artifacts (`usage.json`, `phase_execution_plan.json`, `reports/`, etc.) while `<workspace>/.orchestrator/` holds active state, LAPO automatically falls back to `<workspace>/.orchestrator/` so `lapo_get_usage`, `lapo_get_report`, and `lapo_get_phase_plan` return real session data.
+- **Registry Sync Fix:** `McpServerManager.sync_registry()` now updates a workspace's stored `state_dir` whenever state storage settings change.
+
+See [v1.6.3 Hotfix Release Notes](docs/releases/v1.6.3.md) and the [v1.6.3 Flower Benchmark &amp; Hotfix Live Report](docs/benchmarks/flower-v1.6.3-huihui-qwen4.md).
+
+---
+
 ## What's New in v1.6.2
 
 LAPO 1.6.2 hardens the boundary between the Executor, internal Observer Runner, Laya routing, and the phase-completion Gate:
@@ -88,7 +99,7 @@ LAPO 1.6.2 hardens the boundary between the Executor, internal Observer Runner, 
 - MCP writes without an active Phase Plan return an explicit warning that phase-based automatic review will not be scheduled.
 - Multi-workspace discovery distinguishes the server-primary workspace from the configured default and warns if their aliases differ; no implicit default change is made.
 
-Observer identities remain read-only. They can inspect and submit evidence-bound findings, but cannot write project files, execute checks, or control the Executor. See [v1.6.2 Release Notes](docs/releases/v1.6.2.md). Automated and live validation is pending.
+Observer identities remain read-only. They can inspect and submit evidence-bound findings, but cannot write project files, execute checks, or control the Executor. See [v1.6.2 Release Notes](docs/releases/v1.6.2.md).
 
 ---
 
@@ -317,6 +328,7 @@ python -m tools.observer_smoke --mode mock        # 9/9 Multi-Agent Observer fau
 | **[TeamHub Smoke Test Guide](docs/TEAMHUB_SMOKE_TEST.md)** | Running `T1`–`T12` TLS 1.3 security, Phase C2, Remote AI Helper, subprocess, and live Host probes. |
 | **[Observer Smoke Test Guide](docs/OBSERVER_SMOKE_TEST.md)** | Deterministic mock fault injection (`9/9`) and live Strata E2E (`E1`–`E8`) validation. |
 | **[Laya Validation &amp; Benchmark Report](docs/benchmarks/laya-validation.md)** | Official SWE-bench Live A/B results, Flower &amp; OpsDesk experiments, and statistical disclosures. |
+| **[v1.6.3 Flower Benchmark &amp; Hotfix Report](docs/benchmarks/flower-v1.6.3-huihui-qwen4.md)** | Live 9-phase 3D Flower run (`Huihui-Qwen4-35B-A3B` + Strata `0.2.38`/`0.1.89` + Laya `0.6.0`, `116.25 tok/s`, `96.59%` KV reuse, `65/65` tests) &amp; v1.6.3 hotfix verification. |
 | **[TeamHub &amp; VS Code Architecture Decision](docs/LAPO_TEAM_VSCODE_ARCHITECTURE_DECISION.md)** | Security invariants and ADR for TLS 1.3 pinning, isolated sessions, leases, and 11-step promotion. |
 | **[Security Policy](SECURITY.md)** | Threat model, credential vault isolation, and vulnerability disclosure. |
 

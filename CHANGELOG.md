@@ -2,6 +2,26 @@
 All notable changes to **LAPO (Local AI Project Orchestrator)** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ---
+## [1.6.3] - 2026-12-23
+> Hotfix release resolving MCP/LAPO state-directory resolution drift (`state_dir` fallback & registry sync) so `lapo_get_usage`, `lapo_get_report`, and `lapo_get_phase_plan` reliably read active workspace telemetry and reports. No changes to Observer role security boundaries or TeamHub trust model.
+
+### Fixed (Hotfix)
+- **State Directory Fallback (`lapo/config.py`, `lapo/mcp/service.py`):** Added `state_dir_has_runtime_artifacts()` and automatic fallback in `StateStorageConfig.resolve_state_root()` and `LapoMcpService._effective_state_storage()`. When a workspace's external `state_dir` (in `LAPO_DATA_DIR` or `mcp_registry.json`) exists but contains no runtime artifacts (`usage.json`, `phase_execution_plan.json`, `state.json`, `reports/`, etc.) while `<workspace>/.orchestrator/` contains real session state, LAPO now falls back cleanly to `<workspace>/.orchestrator/`.
+- **Stale `state_dir` Sync in MCP Registry (`lapo/mcp/manager.py`):** `McpServerManager.sync_registry()` now updates the active workspace's persisted `state_dir` whenever state storage settings change instead of leaving the original `state_dir` locked forever.
+
+### Added
+- 3 regression tests in `tests/test_v162_mcp_workspace_routing_diagnostics.py` covering empty external `state_dir` fallback in `LapoMcpService`, `StateStorageConfig(storage_mode="lapo_data")` fallback with an empty external folder, and `sync_registry()` updating stale `state_dir` entries.
+- **Flower Benchmark & Hotfix Live Verification Report (`docs/benchmarks/flower-v1.6.3-huihui-qwen4.md`):** Recorded the 9-phase 3D Flower run (`qwen4-35b-a3b-custom-huihui-iq3-xxs` on Strata `0.2.38` / Control `0.1.90` / Engine `0.1.89` + Laya `0.6.0` active: `58.45 min`, `224` requests, `0` errors/retries/compactions, `116.25 tok/s` weighted decode, `96.59%` KV prompt reuse, `62.01%` `dflash2` draft acceptance, `65/65` automated tests) together with live MCP verification of the `v1.6.3` state-dir fallback on that workspace.
+
+### Verification
+- **Full Automated Python Suite (`pytest -q`):** `501 passed, 8 skipped, 0 failed`.
+- **TeamHub Local TLS 1.3 & Security Smoke (`python -m tools.team_smoke`):** `12/12 PASSED`.
+- **Observer Fault-Injection Smoke (`python -m tools.observer_smoke --mode mock`):** `9/9 PASSED`.
+- **VS Code Extension (`typecheck`, `npm test`, `npm run build`):** `12/12 PASSED` (extension version remains `1.6.0`).
+- **Package Smoke (wheel/sdist + isolated venv install/import):** `passed` (`lapo.__version__ == "1.6.3"`).
+- **Live MCP Hotfix Verification (`E:\Flower_1.6.2`):** Verified `lapo_version == "1.6.3"`, automatic `state_dir` resolution to `.orchestrator`, and full live output from `lapo_get_status`, `lapo_get_usage`, `lapo_get_report` (`final_report.json` & `final_report.md`), and `lapo_get_phase_plan`.
+
+---
 ## [1.6.2] - 2026-12-22
 > Reliability release focused on deterministic multi-agent phase review, fail-fast Reviewer health checks, and honest review-state reporting. No changes to Observer role security boundaries or TeamHub trust model.
 

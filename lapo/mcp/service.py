@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, TypeVar
 
 import lapo
-from lapo.config import RuntimeConfig, StateStorageConfig
+from lapo.config import RuntimeConfig, StateStorageConfig, state_dir_has_runtime_artifacts
 from lapo.core.backup_manager import BackupManager
 from lapo.core.execution_bridge import ExecutionBridge
 from lapo.core.file_lock_manager import FileLockManager
@@ -248,33 +248,46 @@ class LapoMcpService:
             return resp
         return None
 
+    def _effective_state_storage(self) -> Optional[StateStorageConfig]:
+        """Resolve state storage, falling back to `<workspace>/.orchestrator` if a stale external state_dir has no runtime artifacts."""
+        if self.state_storage is None:
+            return None
+        configured_root = self.state_storage.resolve_state_root(self.workspace_dir)
+        if state_dir_has_runtime_artifacts(configured_root):
+            return self.state_storage
+        legacy = self.workspace_dir / ".orchestrator"
+        if legacy.is_dir() and legacy.resolve() != configured_root.resolve() and state_dir_has_runtime_artifacts(legacy):
+            return StateStorageConfig(storage_mode="workspace")
+        return self.state_storage
+
     def _load_config(self) -> RuntimeConfig:
+        eff_state_storage = self._effective_state_storage()
         if self.config_path is not None:
             raw = _safe_read_json(self.config_path)
             if not isinstance(raw, dict):
                 raise ValueError(f"Invalid JSON config file: {self.config_path}")
             merged = dict(raw)
             merged["workspace_dir"] = str(self.workspace_dir)
-            if self.state_storage is not None:
-                merged["state_storage"] = self.state_storage.to_dict()
+            if eff_state_storage is not None:
+                merged["state_storage"] = eff_state_storage.to_dict()
             return RuntimeConfig.from_dict(merged)
 
         saved = RuntimeConfig.load_project_settings(
             self.workspace_dir,
-            state_storage=self.state_storage,
+            state_storage=eff_state_storage,
         )
         if isinstance(saved, dict):
             merged = dict(saved)
             merged["workspace_dir"] = str(self.workspace_dir)
-            if self.state_storage is not None:
-                merged["state_storage"] = self.state_storage.to_dict()
+            if eff_state_storage is not None:
+                merged["state_storage"] = eff_state_storage.to_dict()
             try:
                 return RuntimeConfig.from_dict(merged)
             except Exception:
                 pass
         return RuntimeConfig(
             workspace_dir=self.workspace_dir,
-            state_storage=self.state_storage or StateStorageConfig(),
+            state_storage=eff_state_storage or StateStorageConfig(),
         )
 
     def _run_quiet(self, fn: Callable[[], T]) -> T:

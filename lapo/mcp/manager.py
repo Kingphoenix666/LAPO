@@ -284,7 +284,7 @@ class McpServerManager:
             for e in entries:
                 if str(e.workspace_dir).lower() == ws_key:
                     matched_alias = e.alias
-                    if e.state_dir is None and resolved_state is not None:
+                    if resolved_state is not None:
                         e.state_dir = resolved_state
                     break
 

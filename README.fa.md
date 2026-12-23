@@ -4,10 +4,10 @@
 
 <p align="center"><strong>ارکستراتور خودکار و فازبندی‌شده برای مدل‌های محلی همراه با اتاق بازبینی چندعامله، همکاری تیمی TeamHub روی TLS 1.3، سرور رسمی MCP و اکستنشن VS Code</strong></p>
 
-<p align="center"><a href="https://github.com/Kingphoenix666/LAPO/releases/tag/v1.6.2"><img src="https://img.shields.io/badge/Release-v1.6.2-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-498%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#شروع-سریع"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI%20%2B%20MCP-0F766E?style=flat-square" alt="Interface" /></a></p>
+<p align="center"><a href="https://github.com/Kingphoenix666/LAPO/releases/tag/v1.6.3"><img src="https://img.shields.io/badge/Release-v1.6.3-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-501%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#شروع-سریع"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI%20%2B%20MCP-0F766E?style=flat-square" alt="Interface" /></a></p>
 
 <p align="center">
-  <code>498 passed · 8 skipped · 0 failed</code> &nbsp;·&nbsp;
+  <code>501 passed · 8 skipped · 0 failed</code> &nbsp;·&nbsp;
   <code>TeamHub TLS 1.3 Smoke: 12/12</code> &nbsp;·&nbsp;
   <code>Observer Smoke: 9/9</code> &nbsp;·&nbsp;
   <code>VS Code Tests: 12/12</code>
@@ -17,7 +17,7 @@
   <a href="README.md"><strong>English</strong></a> &nbsp;|&nbsp;
   <strong>فارسی (Persian)</strong> &nbsp;|&nbsp;
   <a href="CHANGELOG.md"><strong>تاریخچه تغییرات</strong></a> &nbsp;|&nbsp;
-  <a href="docs/releases/v1.6.2.md"><strong>یادداشت انتشار 1.6.2</strong></a> &nbsp;|&nbsp;
+  <a href="docs/releases/v1.6.3.md"><strong>یادداشت انتشار 1.6.3</strong></a> &nbsp;|&nbsp;
   <a href="docs/MULTI_AGENT_REVIEW_GUIDE.fa.md"><strong>راهنمای Multi-Agent</strong></a> &nbsp;|&nbsp;
   <a href="docs/benchmarks/laya-validation.md"><strong>بنچمارک Laya</strong></a> &nbsp;|&nbsp;
   <a href="SECURITY.md"><strong>امنیت</strong></a>
@@ -41,7 +41,7 @@
 
 ```mermaid
 flowchart LR
-    subgraph Host["سیستم میزبان — LAPO Core v1.6.2"]
+    subgraph Host["سیستم میزبان — LAPO Core v1.6.3"]
         Exec["مدل اصلی اجرا — Executor<br/>Strata / llama.cpp / Ollama / LM Studio"]
         Core["هسته ارکستراتور LAPO<br/>Phase Gates · Atomic Patch · SHA-256 Locks · Snapshots"]
         Laya["سایدکار CPU لایا — اختیاری<br/>Adaptive Effort · PowerShell Guard"]
@@ -84,6 +84,17 @@ flowchart LR
 
 ---
 
+## تغییرات LAPO نسخه 1.6.3 (Hotfix)
+
+نسخه 1.6.3 یک انتشار Hotfix روی نسخه 1.6.2 برای رفع ناهماهنگی مسیر ذخیره‌سازی state در MCP است:
+
+- **Fallback خودکار پوشهٔ state:** اگر مسیر خارجی `state_dir` در `mcp_registry.json` یا `LAPO_DATA_DIR` فاقد فایل‌های اجرایی واقعی (`usage.json`، `phase_execution_plan.json`، `reports/` و ...) باشد اما پوشهٔ `<workspace>/.orchestrator/` دادهٔ واقعی داشته باشد، LAPO به‌صورت خودکار از `<workspace>/.orchestrator/` می‌خواند تا ابزارهای `lapo_get_usage`، `lapo_get_report` و `lapo_get_phase_plan` خروجی کامل برگردانند.
+- **به‌روزرسانی `state_dir` در همگام‌سازی رجیستری:** متد `McpServerManager.sync_registry()` هنگام تغییر تنظیمات ذخیره‌سازی state، مقدار `state_dir` ورک‌اسپیس فعال را به‌روزرسانی می‌کند.
+
+جزئیات در [یادداشت انتشار Hotfix 1.6.3](docs/releases/v1.6.3.md) و [گزارش بنچمارک Flower و تأیید زندهٔ 1.6.3](docs/benchmarks/flower-v1.6.3-huihui-qwen4.md) آمده است.
+
+---
+
 ## تغییرات LAPO نسخه 1.6.2
 
 در نسخه 1.6.2 مرز بین Executor، سرویس Observer Runner، مسیریابی Laya و گیت پایان فاز قابل‌اعتمادتر شده است:
@@ -94,7 +105,7 @@ flowchart LR
 - اگر MCP بدون Phase Plan فعال فایلی را تغییر دهد، هشدار صریحی برمی‌گرداند که آن Revision به‌طور خودکار وارد Observer Review فازبندی‌شده نمی‌شود.
 - کشف چند Workspace، Workspace اصلی سرور را از Default تنظیم‌شده جدا می‌کند و در صورت اختلاف، هشدار و Alias پیشنهادی می‌دهد؛ Default به‌صورت خودکار تغییر نمی‌کند.
 
-هویت Observer همچنان فقط‌خواندنی است؛ Observer می‌تواند سورس را بررسی کند و Finding مستند ثبت کند، اما اجازه تغییر فایل، اجرای Check یا کنترل Executor را ندارد. جزئیات در [یادداشت انتشار 1.6.2](docs/releases/v1.6.2.md) آمده است. اعتبارسنجی خودکار و اجرای زنده هنوز انجام نشده است.
+هویت Observer همچنان فقط‌خواندنی است؛ Observer می‌تواند سورس را بررسی کند و Finding مستند ثبت کند، اما اجازه تغییر فایل، اجرای Check یا کنترل Executor را ندارد. جزئیات در [یادداشت انتشار 1.6.2](docs/releases/v1.6.2.md) آمده است.
 
 ---
 
@@ -361,6 +372,7 @@ python -m tools.observer_smoke --mode mock        # 9/9 تست تزریق خطا
 | **[راهنمای Smoke Test تیم‌هاب](docs/TEAMHUB_SMOKE_TEST.md)** | اجرای ۱۲ سناریوی امنیتی TLS 1.3، فاز C2، دستیار AI ریموت، ساب‌پراسس و پروب زنده. |
 | **[راهنمای Smoke Test ناظرها](docs/OBSERVER_SMOKE_TEST.md)** | تست‌های تزریق خطا (`9/9`) و اجرای زنده روی Strata (`E1`–`E8`). |
 | **[گزارش اعتبارسنجی و بنچمارک Laya](docs/benchmarks/laya-validation.md)** | نتایج رسمی A/B روی SWE-bench Live، آزمایش‌های Flower/OpsDesk و محدودیت‌های آماری. |
+| **[گزارش بنچمارک Flower و هات‌فیکس v1.6.3](docs/benchmarks/flower-v1.6.3-huihui-qwen4.md)** | اجرای زندهٔ ۹ فازی پروژه Flower با `Huihui-Qwen4-35B-A3B` روی Strata `0.2.38`/`0.1.89` و Laya `0.6.0` (`116.25 tok/s`، `96.59%` کش KV، `65/65` تست) و تأیید زندهٔ هات‌فیکس 1.6.3. |
 | **[سند معماری TeamHub و VS Code](docs/LAPO_TEAM_VSCODE_ARCHITECTURE_DECISION.md)** | اصول امنیتی و تصمیم معماری TLS 1.3 Pinning، سشن‌های ایزوله، قفل‌ها و Promotion. |
 | **[سیاست امنیتی](SECURITY.md)** | مدل تهدید، ایزوله‌سازی Vault و گزارش آسیب‌پذیری. |
 
