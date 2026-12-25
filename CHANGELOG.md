@@ -2,6 +2,26 @@
 All notable changes to **LAPO (Local AI Project Orchestrator)** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ---
+## [1.6.4] - 2026-12-25
+> Operator-control, Vision ergonomics, and terminal-lock hardening release. Adds the **Executor Requests** tab with Laya triage & MCP admin approval, configurable Vision resize/JPEG quality settings, and a hard terminal guard blocking `.orchestrator/` tampering across all terminal profiles.
+
+### Added
+- **Structured Executor Requests & Laya Triage (`lapo/core/executor_request_manager.py`, `lapo/supervision/supervisor.py`, `lapo/tools/tool_schemas.py`, `lapo/tools/workspace_tools.py`):**
+  - Added the `request_locked_file_edit(path, reason, severity, proposed_change)` tool so the Executor can formally request an unlock for finalized locked files instead of stalling or attempting workarounds.
+  - Added `LayaSupervisor.triage_executor_request()` (with deterministic heuristic fallback) to classify requests as `actionable`, `ignorable`, or `review`, plus workspace policy `executor_request_policy` (`manual_approval` | `auto_reject_ignorable`).
+  - Added the **Executor Requests** tab (`lapo/ui/executor_requests_panel.py`, wired into `main_window.py` & `session_controller.py`) with Laya triage badges, full details viewer, **Approve & Unlock** (moves file to Repair Queue + enqueues a Live Request), and **Reject** actions.
+- **MCP Admin Executor-Request Tools (`lapo/mcp/policies.py`, `lapo/mcp/service.py`, `lapo/mcp/server.py`):**
+  - Added `lapo_list_executor_requests` (read-only) and `lapo_decide_executor_request` (requires non-legacy principal with `manage_review_decisions`; strictly denied to observers).
+  - Surfaced `executor_requests` (`pending_count`, `policy`) in `lapo_get_status`.
+- **Configurable Vision Resize & Quality (`lapo/core/multimodal.py`, `lapo/config.py`, `lapo/tools/vision_tools.py`, `lapo/ui/settings_dialog.py`):**
+  - Added `vision_max_image_dim` (`0` = original or `256..2048` px, default `1280`; raised max ceiling from `1536` to `2048`) and `vision_jpeg_quality` (`40..95`, default `85`) in `RuntimeConfig`, Settings UI (General & Engine tab), and live settings hot-reload.
+- **Regression Suite (`tests/test_v164_executor_requests_vision_and_security.py`):** Added unit and integration tests covering custom Vision resize/quality, config bounds, `request_locked_file_edit` + approval/auto-reject flows, terminal internal-state guard, and MCP admin/observer RBAC.
+
+### Security / Fixed
+- **Hard Terminal Internal State Guard (`lapo/core/terminal_security.py`, `lapo/core/terminal_runner.py`):** Added `is_protected_orchestrator_mutation()` enforced before the approval gate across all terminal profiles (including `trusted_full_access`). Blocks any `run_terminal` command attempting to access `.orchestrator/quarantine` or mutate `.orchestrator/`, `locks.json`, `repair_queue.json`, `executor_requests.json`, or `user_request.json`.
+- **Actionable Lock Rejection Guidance (`lapo/core/file_lock_manager.py`):** Updated `LOCKED FILE REJECTION` messages to explicitly direct the Executor to `request_locked_file_edit`.
+
+---
 ## [1.6.3] - 2026-12-23
 > Hotfix release resolving MCP/LAPO state-directory resolution drift (`state_dir` fallback & registry sync) so `lapo_get_usage`, `lapo_get_report`, and `lapo_get_phase_plan` reliably read active workspace telemetry and reports. No changes to Observer role security boundaries or TeamHub trust model.
 

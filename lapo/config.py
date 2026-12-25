@@ -45,6 +45,7 @@ SUPPORTED_TOOL_PROTOCOLS = ("auto", "native", "text")
 SUPPORTED_TERMINAL_PROFILES = ("restricted", "approved_full_access", "trusted_full_access")
 SUPPORTED_TERMINAL_SHELLS = ("auto", "powershell", "cmd", "bash", "zsh")
 SUPPORTED_LOCKED_FILE_POLICIES = ("auto_restore", "warn_only", "quarantine")
+SUPPORTED_EXECUTOR_REQUEST_POLICIES = ("manual_approval", "auto_reject_ignorable")
 SUPPORTED_BACKUP_UNITS = ("minutes", "hours")
 SUPPORTED_BACKUP_STORAGE_MODES = ("lapo_data", "custom", "workspace")
 SUPPORTED_STATE_STORAGE_MODES = ("lapo_data", "custom", "workspace")
@@ -1178,6 +1179,11 @@ class RuntimeConfig:
     large_file_rewrite_min_lines: int = 300
     auto_restore_locked_on_terminal: bool = True
 
+    # v1.6.4 Vision resize & Executor Request controls
+    vision_max_image_dim: int = 1280  # 0 = original (no dimension cap), or 256..2048 px
+    vision_jpeg_quality: int = 85  # 40..95
+    executor_request_policy: str = "manual_approval"  # "manual_approval" | "auto_reject_ignorable"
+
     # Inference & resilience parameters
     temperature: float = 0.15
     seed: Optional[int] = None
@@ -1280,6 +1286,16 @@ class RuntimeConfig:
             raise ValueError("large_file_rewrite_min_bytes must be >= 0.")
         if self.large_file_rewrite_min_lines < 0:
             raise ValueError("large_file_rewrite_min_lines must be >= 0.")
+        from lapo.core.multimodal import normalize_vision_jpeg_quality, normalize_vision_max_dim
+
+        self.vision_max_image_dim = normalize_vision_max_dim(self.vision_max_image_dim)
+        self.vision_jpeg_quality = normalize_vision_jpeg_quality(self.vision_jpeg_quality)
+        self.executor_request_policy = str(self.executor_request_policy or "manual_approval").strip().lower()
+        if self.executor_request_policy not in SUPPORTED_EXECUTOR_REQUEST_POLICIES:
+            raise ValueError(
+                f"Invalid executor_request_policy '{self.executor_request_policy}'. "
+                f"Must be one of {SUPPORTED_EXECUTOR_REQUEST_POLICIES}."
+            )
         if isinstance(self.seed, bool):
             raise ValueError("seed must be an integer or None (not bool).")
         if self.seed is not None:
@@ -1328,6 +1344,10 @@ class RuntimeConfig:
     @property
     def repair_queue_file(self) -> Path:
         return self.orchestrator_dir / "repair_queue.json"
+
+    @property
+    def executor_requests_file(self) -> Path:
+        return self.orchestrator_dir / "executor_requests.json"
 
     @property
     def usage_file(self) -> Path:
@@ -1435,6 +1455,9 @@ class RuntimeConfig:
             "large_file_rewrite_min_bytes": self.large_file_rewrite_min_bytes,
             "large_file_rewrite_min_lines": self.large_file_rewrite_min_lines,
             "auto_restore_locked_on_terminal": self.auto_restore_locked_on_terminal,
+            "vision_max_image_dim": self.vision_max_image_dim,
+            "vision_jpeg_quality": self.vision_jpeg_quality,
+            "executor_request_policy": self.executor_request_policy,
             "temperature": self.temperature,
             "seed": self.seed,
             "reasoning_effort": self.reasoning_effort,
@@ -1561,6 +1584,9 @@ class RuntimeConfig:
             large_file_rewrite_min_bytes=int(data.get("large_file_rewrite_min_bytes", 15360)),
             large_file_rewrite_min_lines=int(data.get("large_file_rewrite_min_lines", 300)),
             auto_restore_locked_on_terminal=auto_restore,
+            vision_max_image_dim=int(data.get("vision_max_image_dim", 1280)),
+            vision_jpeg_quality=int(data.get("vision_jpeg_quality", 85)),
+            executor_request_policy=str(data.get("executor_request_policy", "manual_approval")),
             temperature=float(data.get("temperature", 0.15)),
             seed=data.get("seed"),
             reasoning_effort=data.get("reasoning_effort"),

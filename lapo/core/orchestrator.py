@@ -19,6 +19,7 @@ from lapo.config import RuntimeConfig
 from lapo.core.backup_manager import BackupManager
 from lapo.core.compaction_manager import CompactionManager
 from lapo.core.context_manager import ContextManager
+from lapo.core.executor_request_manager import ExecutorRequestManager
 from lapo.core.file_lock_manager import FileLockManager
 from lapo.core.live_request_manager import LiveRequestManager
 from lapo.core.orchestrator_guards import (
@@ -91,6 +92,7 @@ class ProjectOrchestrator:
         self.adapter = StrataAdapter(config, event_bus=self.events)
         self.phase_manager = PhaseManager(config)
         self.lock_manager = FileLockManager(config, event_bus=self.events)
+        self.executor_request_manager = ExecutorRequestManager(config, event_bus=self.events)
         self.laya_supervisor = LayaSupervisor(config.laya, logs_dir=config.logs_dir, event_bus=self.events)
         self.verification_manager = VerificationManager(
             config, event_bus=self.events, laya_supervisor=self.laya_supervisor
@@ -182,6 +184,8 @@ class ProjectOrchestrator:
             get_active_report_paths=lambda: list(getattr(self.phase_manager.get_active_phase(), "report_paths", []) or []),
             on_audit_violation=self._record_audit_violation,
             activity_journal=self.activity_journal,
+            executor_request_manager=self.executor_request_manager,
+            laya_supervisor=self.laya_supervisor,
         )
 
         self._messages: List[Dict[str, Any]] = []
@@ -512,6 +516,9 @@ class ProjectOrchestrator:
             "max_turns",
             "max_elapsed_seconds",
             "max_errors",
+            "vision_max_image_dim",
+            "vision_jpeg_quality",
+            "executor_request_policy",
         )
         for attr in live_scalar_attrs:
             if hasattr(self.config, attr) and hasattr(updated, attr):

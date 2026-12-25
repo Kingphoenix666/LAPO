@@ -10,6 +10,12 @@ import json
 from typing import TYPE_CHECKING, Any, Dict, List
 
 from lapo.core.multimodal import (
+    DEFAULT_VISION_JPEG_QUALITY,
+    DEFAULT_VISION_MAX_DIM,
+    MAX_IMAGES_PER_TURN,
+    MAX_TOTAL_VISION_BYTES_PER_TURN,
+    MAX_VISION_ALLOWED_DIM,
+    MIN_VISION_ALLOWED_DIM,
     VISION_UNAVAILABLE,
     VISION_UNKNOWN,
     ImageDecodeError,
@@ -62,10 +68,16 @@ class VisionTools:
                 ensure_ascii=False,
             )
 
-        max_dim = int(args.get("max_dim") or 1280)
+        cfg_max_dim = int(getattr(h.config, "vision_max_image_dim", DEFAULT_VISION_MAX_DIM))
+        cfg_jpeg_q = int(getattr(h.config, "vision_jpeg_quality", DEFAULT_VISION_JPEG_QUALITY))
+        if args.get("max_dim") is not None and str(args.get("max_dim")).strip() != "":
+            req_dim = max(MIN_VISION_ALLOWED_DIM, min(MAX_VISION_ALLOWED_DIM, int(args["max_dim"])))
+            max_dim = min(cfg_max_dim, req_dim) if cfg_max_dim > 0 else req_dim
+        else:
+            max_dim = cfg_max_dim
         question = str(args.get("question") or "").strip()[:400]
         try:
-            encoded = encode_image_for_vision(target, max_dim=max_dim)
+            encoded = encode_image_for_vision(target, max_dim=max_dim, jpeg_quality=cfg_jpeg_q)
         except ImageDecodeError as err:
             decode_entry = {
                 "source": source,
@@ -169,6 +181,37 @@ class VisionTools:
                     },
                     ensure_ascii=False,
                 )
+
+        pending_count = len(h._pending_image_attachments)
+        pending_bytes = sum(int(item.get("encoded_bytes") or 0) for item in h._pending_image_attachments)
+        if pending_count >= MAX_IMAGES_PER_TURN or (
+            pending_count > 0 and (pending_bytes + int(encoded["encoded_bytes"])) > MAX_TOTAL_VISION_BYTES_PER_TURN
+        ):
+            h.events.emit(
+                EventType.LOG,
+                f"[VISION BUDGET] Deferred {source}:{rel_posix} ({encoded['encoded_bytes']:,} B) — "
+                f"{pending_count} image(s) / {pending_bytes:,} B already queued this turn "
+                f"(limits: {MAX_IMAGES_PER_TURN} images, {MAX_TOTAL_VISION_BYTES_PER_TURN:,} B).",
+                level="warning",
+            )
+            return json.dumps(
+                {
+                    "status": "vision_turn_budget_reached",
+                    "verified": False,
+                    "source": source,
+                    "path": rel_posix,
+                    "queued_images_this_turn": pending_count,
+                    "queued_bytes_this_turn": pending_bytes,
+                    "max_images_per_turn": MAX_IMAGES_PER_TURN,
+                    "max_bytes_per_turn": MAX_TOTAL_VISION_BYTES_PER_TURN,
+                    "note": (
+                        "Per-turn vision attachment budget reached to protect local GPU VRAM. "
+                        "Inspect the already-attached image(s) first, then call inspect_image on the "
+                        "next turn for this file."
+                    ),
+                },
+                ensure_ascii=False,
+            )
 
         attachment = {
             "source": source,

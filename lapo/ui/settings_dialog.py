@@ -19,6 +19,7 @@ from lapo.config import (
     STRATA_HOTROD_PROFILES,
     SUPPORTED_BACKUP_STORAGE_MODES,
     SUPPORTED_BACKUP_UNITS,
+    SUPPORTED_EXECUTOR_REQUEST_POLICIES,
     SUPPORTED_LOCKED_FILE_POLICIES,
     SUPPORTED_REASONING_EFFORTS,
     SUPPORTED_TERMINAL_PROFILES,
@@ -218,6 +219,11 @@ class SettingsDialog(tk.Toplevel):
         )
         self.var_max_read_probe_streak = tk.StringVar(
             value="0" if state.get("max_read_probe_streak") is None else str(state.get("max_read_probe_streak", 6))
+        )
+        self.var_vision_max_dim = tk.StringVar(value=str(state.get("vision_max_image_dim", 1280)))
+        self.var_vision_jpeg_quality = tk.StringVar(value=str(state.get("vision_jpeg_quality", 85)))
+        self.var_executor_req_policy = tk.StringVar(
+            value=str(state.get("executor_request_policy", "manual_approval"))
         )
         self.var_primary_proxy = tk.StringVar(value=str(state.get("primary_proxy") or ""))
         self.var_fallback_proxy = tk.StringVar(value=str(state.get("fallback_proxy") or ""))
@@ -562,6 +568,22 @@ class SettingsDialog(tk.Toplevel):
         ttk.Entry(h3, textvariable=self.var_max_same_file_edits, width=4).pack(side="left", padx=(4, 10))
         ttk.Label(h3, text="Read-Probe Streak:").pack(side="left")
         ttk.Entry(h3, textvariable=self.var_max_read_probe_streak, width=4).pack(side="left", padx=(4, 0))
+
+        h4 = ttk.Frame(f_hyg, style="Panel.TFrame")
+        h4.pack(fill="x", pady=(6, 0))
+        ttk.Label(h4, text="Vision Max Dim (px):").pack(side="left")
+        ttk.Entry(h4, textvariable=self.var_vision_max_dim, width=6).pack(side="left", padx=(4, 6))
+        ttk.Label(h4, text="(0=orig, 256-2048)", style="Muted.TLabel").pack(side="left", padx=(0, 10))
+        ttk.Label(h4, text="Vision JPEG Q:").pack(side="left")
+        ttk.Entry(h4, textvariable=self.var_vision_jpeg_quality, width=4).pack(side="left", padx=(4, 12))
+        ttk.Label(h4, text="Executor Requests:").pack(side="left")
+        ttk.Combobox(
+            h4,
+            textvariable=self.var_executor_req_policy,
+            values=list(SUPPORTED_EXECUTOR_REQUEST_POLICIES),
+            state="readonly",
+            width=22,
+        ).pack(side="left", padx=(4, 0))
 
         f_net = ttk.LabelFrame(parent, text=" Network & Proxy Routing ", padding=8)
         f_net.pack(fill="x")
@@ -1184,6 +1206,9 @@ class SettingsDialog(tk.Toplevel):
             self.var_max_errors.set("")
             self.var_max_same_file_edits.set("4")
             self.var_max_read_probe_streak.set("6")
+            self.var_vision_max_dim.set("1280")
+            self.var_vision_jpeg_quality.set("85")
+            self.var_executor_req_policy.set("manual_approval")
         elif idx == 1:
             default_term = TerminalConfig()
             self.var_term_profile.set(default_term.profile)
@@ -1334,6 +1359,9 @@ class SettingsDialog(tk.Toplevel):
             max_same_file_edits=same_edits,
             max_read_probe_streak=probe_streak,
             auto_restore_locked_on_terminal=(terminal_cfg.locked_file_policy == "auto_restore"),
+            vision_max_image_dim=int(self.var_vision_max_dim.get().strip() or "1280"),
+            vision_jpeg_quality=int(self.var_vision_jpeg_quality.get().strip() or "85"),
+            executor_request_policy=self.var_executor_req_policy.get().strip() or "manual_approval",
             primary_proxy=self.var_primary_proxy.get().strip() or None,
             fallback_proxy=self.var_fallback_proxy.get().strip() or None,
             route_api_via_proxy=bool(self.var_route_api_via_proxy.get()),
@@ -1374,6 +1402,9 @@ class SettingsDialog(tk.Toplevel):
             "max_same_file_edits": validated.max_same_file_edits,
             "max_read_probe_streak": validated.max_read_probe_streak,
             "auto_restore_locked_on_terminal": validated.auto_restore_locked_on_terminal,
+            "vision_max_image_dim": validated.vision_max_image_dim,
+            "vision_jpeg_quality": validated.vision_jpeg_quality,
+            "executor_request_policy": validated.executor_request_policy,
             "primary_proxy": validated.primary_proxy,
             "fallback_proxy": validated.fallback_proxy,
             "route_api_via_proxy": validated.route_api_via_proxy,

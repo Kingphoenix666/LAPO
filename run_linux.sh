@@ -31,7 +31,7 @@ fi
 VENV_PY=".venv/bin/python"
 
 # 3. Install / verify dependencies
-if ! "$VENV_PY" -c "import requests, jsonschema" 2>/dev/null; then
+if ! "$VENV_PY" -c "import requests, jsonschema, cryptography, PIL" 2>/dev/null; then
     echo "[LAPO] Installing requirements from requirements.txt ..."
     "$VENV_PY" -m pip install --upgrade pip
     "$VENV_PY" -m pip install -r requirements.txt

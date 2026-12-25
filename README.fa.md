@@ -4,10 +4,10 @@
 
 <p align="center"><strong>ارکستراتور خودکار و فازبندی‌شده برای مدل‌های محلی همراه با اتاق بازبینی چندعامله، همکاری تیمی TeamHub روی TLS 1.3، سرور رسمی MCP و اکستنشن VS Code</strong></p>
 
-<p align="center"><a href="https://github.com/Kingphoenix666/LAPO/releases/tag/v1.6.3"><img src="https://img.shields.io/badge/Release-v1.6.3-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-501%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#شروع-سریع"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI%20%2B%20MCP-0F766E?style=flat-square" alt="Interface" /></a></p>
+<p align="center"><a href="https://github.com/Kingphoenix666/LAPO/releases/tag/v1.6.4"><img src="https://img.shields.io/badge/Release-v1.6.4-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-514%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#شروع-سریع"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI%20%2B%20MCP-0F766E?style=flat-square" alt="Interface" /></a></p>
 
 <p align="center">
-  <code>501 passed · 8 skipped · 0 failed</code> &nbsp;·&nbsp;
+  <code>514 passed · 8 skipped · 0 failed</code> &nbsp;·&nbsp;
   <code>TeamHub TLS 1.3 Smoke: 12/12</code> &nbsp;·&nbsp;
   <code>Observer Smoke: 9/9</code> &nbsp;·&nbsp;
   <code>VS Code Tests: 12/12</code>
@@ -17,7 +17,7 @@
   <a href="README.md"><strong>English</strong></a> &nbsp;|&nbsp;
   <strong>فارسی (Persian)</strong> &nbsp;|&nbsp;
   <a href="CHANGELOG.md"><strong>تاریخچه تغییرات</strong></a> &nbsp;|&nbsp;
-  <a href="docs/releases/v1.6.3.md"><strong>یادداشت انتشار 1.6.3</strong></a> &nbsp;|&nbsp;
+  <a href="docs/releases/v1.6.4.md"><strong>یادداشت انتشار 1.6.4</strong></a> &nbsp;|&nbsp;
   <a href="docs/MULTI_AGENT_REVIEW_GUIDE.fa.md"><strong>راهنمای Multi-Agent</strong></a> &nbsp;|&nbsp;
   <a href="docs/benchmarks/laya-validation.md"><strong>بنچمارک Laya</strong></a> &nbsp;|&nbsp;
   <a href="SECURITY.md"><strong>امنیت</strong></a>
@@ -41,7 +41,7 @@
 
 ```mermaid
 flowchart LR
-    subgraph Host["سیستم میزبان — LAPO Core v1.6.3"]
+    subgraph Host["سیستم میزبان — LAPO Core v1.6.4"]
         Exec["مدل اصلی اجرا — Executor<br/>Strata / llama.cpp / Ollama / LM Studio"]
         Core["هسته ارکستراتور LAPO<br/>Phase Gates · Atomic Patch · SHA-256 Locks · Snapshots"]
         Laya["سایدکار CPU لایا — اختیاری<br/>Adaptive Effort · PowerShell Guard"]
@@ -81,6 +81,18 @@ flowchart LR
 | **همکاری چندسیستمی TeamHub** | گواهی خودکار **Auto-TLS 1.3** (ECDSA P-256) با Pinning سخت‌گیرانهٔ SHA-256 پیش از احراز هویت، دعوت‌نامه تک‌مصرفه `lapo-invite://v1`، موتور `TeamClientHelper` (**Start Assisting Host**)، سیاست `llm_egress_policy`، سشن‌های ایزوله فاز C2، قفل Fencing، پروتکل ۱۱مرحله‌ای Promotion و Pull Mirror یک‌طرفه. |
 | **سرور رسمی MCP و اکستنشن VS Code** | سرور رسمی MCP SDK v2 در محیط ایزوله `.venv_mcp`، رجیستری چند-ورک‌اسپیس با Hot-Reload، خزانه رمزنگاری‌شده (DPAPI / POSIX `0600`)، استریم زنده `/events` (SSE) و اکستنشن سبک VS Code (`lapo-vscode-1.6.0.vsix`). |
 | **امنیت ترمینال، پروکسی و Rollback** | سه پروفایل صریح ترمینال (`restricted`، `approved_full_access`، `trusted_full_access`)، محافظت از فایل‌های قفل‌شده (`auto_restore` / `warn_only` / `quarantine`)، سوئیچ خودکار پروکسی و اسنپ‌شات دوره‌ای + پایان فاز با بازگشت آنی. |
+
+---
+
+## تغییرات LAPO نسخه 1.6.4
+
+نسخه 1.6.4 کنترل اپراتور روی فایل‌های قفل‌شده، تنظیمات دقیق پردازش تصویر Vision و سخت‌سازی امنیتی ترمینال را اضافه می‌کند:
+
+- **تب `Executor Requests` و تریاژ Laya:** مدل Executor می‌تواند به‌جای دور زدن قفل یا توقف، با ابزار `request_locked_file_edit` درخواست رسمی باز کردن فایل قفل‌شده ثبت کند. Laya هر درخواست را دسته‌بندی می‌کند (`actionable` / `ignorable` / `review`) و اپراتور (در تب **Executor Requests**) یا ادمین MCP (`lapo_list_executor_requests` و `lapo_decide_executor_request`) می‌تواند با یک کلیک **Approve &amp; Unlock** (انتقال به `Repair Queue` + ارسال `Live Request`) یا **Reject** کند.
+- **تنظیمات دلخواه رزولوشن و کیفیت Vision:** امکان تنظیم `vision_max_image_dim` (`0` برای ابعاد اصلی یا `256..2048` پیکسل، پیش‌فرض `1280`) و `vision_jpeg_quality` (`40..95`، پیش‌فرض `85`) در تنظیمات (تب General &amp; Engine) و اعمال زنده (Hot-Reload).
+- **گارد سخت‌گیرانه ترمینال برای پوشه داخلی `.orchestrator/`:** هر دستور `run_terminal` که قصد دسترسی به `.orchestrator/quarantine` یا تغییر `.orchestrator/`، `locks.json`، `repair_queue.json`، `executor_requests.json` یا `user_request.json` را داشته باشد در تمام پروفایل‌ها (حتی `trusted_full_access`) پیش از اجرا مسدود می‌شود.
+
+جزئیات کامل در [یادداشت انتشار 1.6.4](docs/releases/v1.6.4.md) آمده است.
 
 ---
 

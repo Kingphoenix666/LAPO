@@ -27,6 +27,7 @@ from lapo.core.terminal_security import (
     TerminalApprovalCallback,
     TerminalApprovalRequest,
     analyze_command_risk,
+    is_protected_orchestrator_mutation,
     redact_secrets,
     strip_ansi_codes,
 )
@@ -302,6 +303,34 @@ class TerminalRunner:
         profile = term_cfg.profile
         if profile not in ("approved_full_access", "trusted_full_access"):
             raise PermissionError(f"Full Access shell execution is disabled under terminal profile '{profile}'.")
+
+        blocked_internal, block_reason = is_protected_orchestrator_mutation(cmd_clean)
+        if blocked_internal:
+            self.append_audit_record(
+                {
+                    "phase_id": phase_id,
+                    "profile": profile,
+                    "shell": term_cfg.shell,
+                    "cwd": str(self.workspace_root),
+                    "command": cmd_clean,
+                    "risk_level": "HIGH",
+                    "risk_reasons": [f"[HIGH] {block_reason}"],
+                    "approval_decision": "blocked_internal_state_guard",
+                    "approval_note": block_reason,
+                    "exit_code": -1,
+                    "passed": False,
+                    "duration_s": 0.0,
+                    "timed_out": False,
+                    "stopped_by_user": False,
+                    "process_tree_killed": False,
+                }
+            )
+            self.events.emit(
+                EventType.TERMINAL_EXECUTED,
+                f"[TERMINAL BLOCKED / INTERNAL GUARD] {self.sanitize_text(cmd_clean)[:120]} ({block_reason})",
+                level="error",
+            )
+            raise PermissionError(f"TERMINAL_INTERNAL_STATE_GUARD: {block_reason}")
 
         effective_timeout = int(timeout_s if timeout_s is not None else term_cfg.command_timeout_s)
         risk_level, risk_reasons = analyze_command_risk(cmd_clean)

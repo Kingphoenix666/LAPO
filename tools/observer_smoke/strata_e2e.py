@@ -765,7 +765,8 @@ def run_strata_e2e_suite(
                     if (
                         not recovered
                         and orch.is_paused
-                        and getattr(orch, "_auto_pause_reason_code", None) == "REVIEW_APPROVAL_TIMEOUT_ESCALATED_TO_OWNER"
+                        and getattr(orch, "_auto_pause_reason_code", None)
+                        in ("REVIEW_APPROVAL_TIMEOUT_ESCALATED_TO_OWNER", "LEAD_REVIEWER_PROVIDER_FAILED")
                     ):
                         state["saw_auto_pause_timeout"] = True
                         time.sleep(1.0)

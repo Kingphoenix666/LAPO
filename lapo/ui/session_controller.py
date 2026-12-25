@@ -488,6 +488,12 @@ def poll_events(win: Any) -> None:
                 win.monitor.append_activity(evt.message, evt.level)
             elif evt.type == EventType.LOCK_UPDATED:
                 win.lock_panel.refresh_from_disk()
+                if hasattr(win, "executor_requests_panel"):
+                    win.executor_requests_panel.refresh_from_disk()
+                win.monitor.append_activity(evt.message, evt.level)
+            elif evt.type == EventType.EXECUTOR_REQUEST_UPDATED:
+                if hasattr(win, "executor_requests_panel"):
+                    win.executor_requests_panel.refresh_from_disk()
                 win.monitor.append_activity(evt.message, evt.level)
             elif evt.type == EventType.BACKUP_CREATED:
                 win.monitor.append_activity(evt.message, evt.level)

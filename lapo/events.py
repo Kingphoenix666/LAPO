@@ -22,6 +22,7 @@ class EventType(str, Enum):
     PHASE_CHANGED = "phase_changed"
     VERIFICATION_RESULT = "verification_result"
     LOCK_UPDATED = "lock_updated"
+    EXECUTOR_REQUEST_UPDATED = "executor_request_updated"
     LIVE_REQUEST_RECEIVED = "live_request_received"
     COMPACTION_STARTED = "compaction_started"
     COMPACTION_COMPLETED = "compaction_completed"

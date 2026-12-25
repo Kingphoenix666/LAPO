@@ -343,8 +343,15 @@ def scenario_s3_defect_live_request_fix_loop(server: MockObserverServer, tmp: Pa
         open_reqs = stack["lrm"].get_unresolved_for_phase(1)
         assert len(open_reqs) == 1, f"Expected 1 enqueued Live Request, got {len(open_reqs)}"
 
-        # Simulate Executor fixing the file and acknowledging the Live Request
+        # Simulate Executor acknowledging the Live Request and committing the fix
+        # (Acknowledge before recording the new revision so a fast background ObserverRunner
+        # cannot race and supersede the stale request prior to acknowledge_requests.)
         req_id = open_reqs[0].request_id
+        accepted_ids, remaining_reqs = stack["lrm"].acknowledge_requests(1, [req_id])
+        assert accepted_ids == [req_id] and remaining_reqs == [], (
+            f"Expected request {req_id} acknowledged, got accepted={accepted_ids}, remaining={remaining_reqs}"
+        )
+        stack["bridge"].on_requests_resolved(accepted_ids)
         stack["journal"].record_file_revision(
             "src/core/math.js",
             operation="patch",
@@ -352,11 +359,6 @@ def scenario_s3_defect_live_request_fix_loop(server: MockObserverServer, tmp: Pa
             phase_id=1,
             emit_event=True,
         )
-        accepted_ids, remaining_reqs = stack["lrm"].acknowledge_requests(1, [req_id])
-        assert accepted_ids == [req_id] and remaining_reqs == [], (
-            f"Expected request {req_id} acknowledged, got accepted={accepted_ids}, remaining={remaining_reqs}"
-        )
-        stack["bridge"].on_requests_resolved(accepted_ids)
 
         # Cycle 2: Delta re-review passes cleanly and auto-approves
         cycle2 = stack["gate"].wait_for_lead_reviewer_approval(

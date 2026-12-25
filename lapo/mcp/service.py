@@ -30,6 +30,7 @@ import lapo
 from lapo.config import RuntimeConfig, StateStorageConfig, state_dir_has_runtime_artifacts
 from lapo.core.backup_manager import BackupManager
 from lapo.core.execution_bridge import ExecutionBridge
+from lapo.core.executor_request_manager import ExecutorRequestManager
 from lapo.core.file_lock_manager import FileLockManager
 from lapo.core.live_request_manager import LiveRequestManager
 from lapo.core.phase_manager import PhaseManager
@@ -1398,6 +1399,10 @@ class LapoMcpService:
                     "repair_queue_count": len(lock_mgr.list_repair_queue()),
                     "integrity_issues": list(insp.lock_integrity_issues or []),
                 },
+                "executor_requests": {
+                    "pending_count": ExecutorRequestManager(cfg).pending_count(),
+                    "policy": getattr(cfg, "executor_request_policy", "manual_approval"),
+                },
             }
 
         result = self._run_quiet(_impl)
@@ -2747,6 +2752,119 @@ class LapoMcpService:
                 idempotency_key=idempotency_key,
                 payload=payload,
                 executor=_do_action,
+            )
+
+        return self._run_quiet(_impl)
+
+    def list_executor_requests(self, *, status: Optional[str] = None) -> Dict[str, Any]:
+        """List structured Executor locked-file edit requests and Laya triage verdicts."""
+        blocked = self._check_policy("lapo_list_executor_requests")
+        if blocked:
+            return blocked
+
+        def _impl() -> Dict[str, Any]:
+            cfg = self._load_config()
+            mgr = ExecutorRequestManager(cfg)
+            items = mgr.list_requests_dicts(status=status)
+            return {
+                "ok": True,
+                "workspace": self.workspace_alias,
+                "policy": getattr(cfg, "executor_request_policy", "manual_approval"),
+                "pending_count": mgr.pending_count(),
+                "count": len(items),
+                "requests": items,
+            }
+
+        return self._run_quiet(_impl)
+
+    def decide_executor_request(
+        self,
+        *,
+        request_id: str,
+        decision: str,
+        note: str = "",
+        approved: bool = False,
+        idempotency_key: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Approve (unlock + Live Request) or reject a pending Executor locked-file edit request."""
+        blocked = self._check_policy("lapo_decide_executor_request", approved=approved)
+        if blocked:
+            return blocked
+
+        clean_decision = str(decision or "").strip().lower()
+        if clean_decision not in ("approve", "reject"):
+            return {
+                "ok": False,
+                "status": "invalid_request",
+                "error": f"Unsupported decision {decision!r}. Must be 'approve' or 'reject'.",
+            }
+        clean_id = str(request_id or "").strip()
+        if not clean_id:
+            return {"ok": False, "status": "invalid_request", "error": "request_id must not be empty."}
+
+        def _impl() -> Dict[str, Any]:
+            cfg = self._load_config()
+            eff_principal = self._effective_principal()
+            actor_id = eff_principal.actor_id if eff_principal is not None else "admin:mcp"
+            payload = {
+                "request_id": clean_id,
+                "decision": clean_decision,
+                "note": str(note or "").strip(),
+            }
+
+            def _do_decide() -> Dict[str, Any]:
+                mgr = ExecutorRequestManager(cfg)
+                lock_mgr = FileLockManager(cfg)
+                lrm = LiveRequestManager(cfg)
+                try:
+                    if clean_decision == "approve":
+                        req = mgr.approve_request(
+                            clean_id,
+                            decided_by=actor_id,
+                            note=str(note or "").strip(),
+                            lock_manager=lock_mgr,
+                            live_request_manager=lrm,
+                        )
+                    else:
+                        req = mgr.reject_request(
+                            clean_id,
+                            decided_by=actor_id,
+                            note=str(note or "").strip(),
+                            live_request_manager=lrm,
+                        )
+                except KeyError as err:
+                    return {"ok": False, "status": "request_not_found", "workspace": self.workspace_alias, "error": str(err)}
+                except ValueError as err:
+                    return {"ok": False, "status": "invalid_state", "workspace": self.workspace_alias, "error": str(err)}
+
+                journal = self._open_activity_journal(cfg)
+                journal.append_event(
+                    "executor_request.decided",
+                    f"Operator '{actor_id}' {req.status} executor request '{req.request_id}' for '{req.path}'.",
+                    actor_id=actor_id,
+                    actor_role=eff_principal.role if eff_principal is not None else "admin",
+                    visibility_class="observer_safe",
+                    metadata={
+                        "request_id": req.request_id,
+                        "path": req.path,
+                        "decision": req.status,
+                        "live_request_id": req.live_request_id,
+                    },
+                    idempotency_key=f"exec_req:{idempotency_key}" if idempotency_key else None,
+                )
+                return {
+                    "ok": True,
+                    "status": req.status,
+                    "workspace": self.workspace_alias,
+                    "request": req.to_dict(),
+                }
+
+            return self._run_idempotent(
+                cfg,
+                tool_name="lapo_decide_executor_request",
+                idempotency_key=idempotency_key,
+                payload=payload,
+                executor=_do_decide,
             )
 
         return self._run_quiet(_impl)

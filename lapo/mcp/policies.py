@@ -42,6 +42,7 @@ MCP_CONTRACT11_READ_TOOLS: Tuple[str, ...] = (
     "lapo_get_workspace_revision",
     "lapo_list_snapshots",
     "lapo_get_prompt_status",
+    "lapo_list_executor_requests",
 )
 
 # Non-mutating IDE inspection / read-only Q&A tools (allowed under read_only workspace rule for
@@ -57,6 +58,7 @@ MCP_CONTRACT11_IDE_INSPECT_TOOLS: Tuple[str, ...] = (
 MCP_CONTRACT11_WORKSPACE_MUTATION_TOOLS: Tuple[str, ...] = (
     "lapo_submit_live_request",
     "lapo_review_action",
+    "lapo_decide_executor_request",
     "lapo_execution_control",
     "lapo_update_runtime_settings",
     "lapo_run_prompt",
@@ -70,7 +72,7 @@ MCP_CONTRACT11_SERVER_ADMIN_TOOLS: Tuple[str, ...] = (
 
 # Tools that require a non-legacy multi-identity principal with explicit permission
 MCP_CONTRACT11_NON_LEGACY_ONLY_TOOLS = frozenset(
-    ("lapo_manage_workspace", "lapo_review_action")
+    ("lapo_manage_workspace", "lapo_review_action", "lapo_decide_executor_request")
 )
 
 MCP_CONTRACT11_CONTROL_TOOLS: Tuple[str, ...] = (
@@ -105,11 +107,13 @@ MCP_TOOL_REQUIRED_PERMISSIONS: Dict[str, Tuple[str, ...]] = {
     "lapo_get_workspace_revision": ("read_source",),
     "lapo_list_snapshots": ("read_snapshots",),
     "lapo_get_prompt_status": ("observe_project",),
+    "lapo_list_executor_requests": ("observe_project",),
     "lapo_get_runtime_settings": ("manage_runtime_settings",),
     "lapo_discover_models": ("manage_runtime_settings",),
     "lapo_ask_prompt": ("observe_project", "read_source"),
     "lapo_submit_live_request": ("issue_live_request",),
     "lapo_review_action": ("manage_review_decisions",),
+    "lapo_decide_executor_request": ("manage_review_decisions",),
     "lapo_execution_control": ("control_execution",),
     "lapo_manage_workspace": ("manage_workspaces",),
     "lapo_update_runtime_settings": ("manage_runtime_settings",),

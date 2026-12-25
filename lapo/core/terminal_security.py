@@ -121,3 +121,51 @@ def analyze_command_risk(command: str) -> Tuple[str, List[str]]:
             if order[level] > order[highest]:
                 highest = level
     return highest, reasons
+
+
+_INTERNAL_STATE_PATH_RE = re.compile(
+    r"(?i)(?:^|[\s/\\\"'(=,:;])(?:\.orchestrator(?:[/\\][^\s\"';|&]*)?|"
+    r"locks\.json|repair_queue\.json|executor_requests\.json|"
+    r"phase_lock_requests\.json|user_request\.json|readed_user_request_)"
+)
+_QUARANTINE_PATH_RE = re.compile(r"(?i)\.orchestrator[/\\]quarantine(?:[/\\]|$|\b)")
+_TERMINAL_LOG_ONLY_RE = re.compile(r"(?i)\.orchestrator[/\\]logs[/\\]terminal_[A-Za-z0-9_.-]+\.log")
+_STATE_MUTATION_VERB_RE = re.compile(
+    r"(?i)(?:"
+    r"\b(?:copy-item|move-item|remove-item|set-content|add-content|out-file|clear-content|new-item|rename-item)\b|"
+    r"\b(?:cp|mv|rm|del|erase|rmdir|rd|ren|rename|copy|xcopy|robocopy|tee|truncate)\b|"
+    r"\b(?:writefilesync|writefile|appendfilesync|unlink|unlinksync|rmsync|copyfilesync|renamesync)\b|"
+    r"\b(?:write_text|write_bytes|shutil\.copy|shutil\.copy2|shutil\.move|os\.replace|os\.remove|os\.unlink)\b|"
+    r"\bsed\s+-i\b|\bperl\s+-i\b|"
+    r"(?:^|[^0-9])>{1,2}\s*['\"]?[^\s]*\.orchestrator|"
+    r"open\([^)]*['\"][wa+][b+]?['\"]"
+    r")"
+)
+
+
+def is_protected_orchestrator_mutation(command: str) -> Tuple[bool, str]:
+    """
+    Hard-block terminal commands that attempt to mutate LAPO internal control-plane state
+    (`.orchestrator/`, `locks.json`, `repair_queue.json`, `executor_requests.json`,
+    `user_request.json`) or copy quarantined files out of `.orchestrator/quarantine/`.
+    Applies across all terminal profiles, including `trusted_full_access`.
+    """
+    cmd = (command or "").strip()
+    if not cmd:
+        return False, ""
+    if _QUARANTINE_PATH_RE.search(cmd):
+        return (
+            True,
+            "Access to '.orchestrator/quarantine' via run_terminal is forbidden. "
+            "Use request_locked_file_edit to request user-authorized unlock instead of bypassing file locks.",
+        )
+    if not _INTERNAL_STATE_PATH_RE.search(cmd):
+        return False, ""
+    if _STATE_MUTATION_VERB_RE.search(cmd):
+        return (
+            True,
+            "Mutating LAPO internal control-plane paths (.orchestrator / locks.json / repair_queue.json / "
+            "executor_requests.json / user_request.json) via run_terminal is strictly forbidden. "
+            "Use request_locked_file_edit for locked files.",
+        )
+    return False, ""

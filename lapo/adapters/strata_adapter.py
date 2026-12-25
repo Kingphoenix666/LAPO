@@ -2284,8 +2284,14 @@ class StrataAdapter:
         vision_fallback_reason: Optional[str] = None
         vision_fallback_attempted = False
         decode_fallback_attempted = False
+        vision_500_shrink_attempted = False
+        vision_500_omit_attempted = False
 
-        from lapo.core.multimodal import has_image_attachments, sanitize_messages_for_text_only
+        from lapo.core.multimodal import (
+            downscale_message_images_for_retry,
+            has_image_attachments,
+            sanitize_messages_for_text_only,
+        )
 
         if self.vision_capability == VISION_UNAVAILABLE and has_image_attachments(messages):
             send_messages, vision_stripped = sanitize_messages_for_text_only(
@@ -2594,6 +2600,74 @@ class StrataAdapter:
                         raise NonRetryableAPIError(
                             f"Non-retryable HTTP {resp.status_code} ({err_kind}): {err_detail}"
                         )
+                    if resp.status_code in (413, 500, 502, 503) and has_image_attachments(send_messages):
+                        raw_5xx = resp.content or b""
+                        body_5xx_low = raw_5xx[:600].decode("utf-8", errors="replace").lower()
+                        if any(m in body_5xx_low for m in _TERMINATED_MARKERS):
+                            detail_term = redact_secrets(
+                                self._extract_http_error_detail(raw_5xx, resp.status_code),
+                                self.config.api_key,
+                            )
+                            self.last_error_category = "engine_terminated"
+                            self.events.emit(
+                                EventType.ERROR,
+                                f"[ADAPTER FATAL] Engine state={ENGINE_TERMINATED}: {detail_term}",
+                                level="error",
+                            )
+                            raise EngineTerminatedError(
+                                f"Inference engine terminated ({ENGINE_TERMINATED}): {detail_term}"
+                            )
+                        detail_5xx = redact_secrets(
+                            self._extract_http_error_detail(raw_5xx, resp.status_code),
+                            self.config.api_key,
+                        )
+                        if not vision_500_shrink_attempted:
+                            vision_500_shrink_attempted = True
+                            shrunk_msgs, shrunk_cnt, bytes_saved = downscale_message_images_for_retry(
+                                send_messages,
+                                max_dim=768,
+                                jpeg_quality=75,
+                            )
+                            if shrunk_cnt > 0 and bytes_saved > 0:
+                                send_messages = shrunk_msgs
+                                attempt = max(0, attempt - 1)
+                                self.events.emit(
+                                    EventType.LOG,
+                                    f"[VISION RECOVERY] Server returned HTTP {resp.status_code} with attached "
+                                    f"image(s) ({detail_5xx}). Auto-downscaled {shrunk_cnt} image(s) "
+                                    f"(saved {bytes_saved:,} B) and retrying immediately.",
+                                    data={
+                                        "http_status": resp.status_code,
+                                        "shrunk_images": shrunk_cnt,
+                                        "bytes_saved": bytes_saved,
+                                    },
+                                    level="warning",
+                                )
+                                continue
+                        if not vision_500_omit_attempted:
+                            vision_500_omit_attempted = True
+                            send_messages, vision_stripped = sanitize_messages_for_text_only(
+                                messages,
+                                reason=(
+                                    f"Server returned HTTP {resp.status_code} on heavy vision payload "
+                                    f"({detail_5xx}); attach fewer or smaller images if retrying inspect_image"
+                                ),
+                            )
+                            vision_fallback_reason = "vision_payload_server_error"
+                            attempt = max(0, attempt - 1)
+                            self.events.emit(
+                                EventType.LOG,
+                                f"[VISION RECOVERY] Server returned HTTP {resp.status_code} on vision request "
+                                f"({detail_5xx}). Omitted {vision_stripped} image(s) from this retry without "
+                                "disabling vision capability so the session recovers cleanly.",
+                                data={
+                                    "http_status": resp.status_code,
+                                    "error_kind": "vision_payload_server_error",
+                                    "stripped_images": vision_stripped,
+                                },
+                                level="warning",
+                            )
+                            continue
                     resp.raise_for_status()
                     ctype = (resp.headers.get("Content-Type") or "").lower()
                     used_sse_stream = False

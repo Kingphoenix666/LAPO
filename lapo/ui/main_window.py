@@ -33,6 +33,7 @@ from lapo.supervision.models import LayaConfig
 from lapo.ui import session_controller as sc
 from lapo.ui import window_config_helpers as wch
 from lapo.ui.activity_monitor import ActivityMonitor
+from lapo.ui.executor_requests_panel import ExecutorRequestsPanel
 from lapo.ui.lock_panel import LockPanel
 from lapo.ui.phase_editor import PhaseEditor
 from lapo.ui.review_panel import ReviewPanel
@@ -253,9 +254,26 @@ class LapoMainWindow:
             on_log=lambda msg, lvl: self.monitor.append_activity(msg, lvl),
             theme_manager=self.theme,
         )
+        self.executor_requests_panel = ExecutorRequestsPanel(
+            self.left_notebook,
+            get_workspace_dir=self._get_workspace_path_safe,
+            get_active_request_manager=lambda: (
+                self._orchestrator.executor_request_manager if self._orchestrator else None
+            ),
+            get_active_lock_manager=lambda: self._orchestrator.lock_manager if self._orchestrator else None,
+            get_active_live_request_manager=lambda: (
+                self._orchestrator.live_request_manager if self._orchestrator else None
+            ),
+            get_policy=lambda: str(self._settings_state.get("executor_request_policy", "manual_approval")),
+            on_policy_changed=self._on_executor_request_policy_changed,
+            on_locks_changed=lambda: self.lock_panel.refresh_from_disk(),
+            on_log=lambda msg, lvl: self.monitor.append_activity(msg, lvl),
+            theme_manager=self.theme,
+        )
         self.left_notebook.add(self.phase_editor, text=" Phase Builder ")
         self.left_notebook.add(self.lock_panel, text=" Final / Locked Files ")
         self.left_notebook.add(self.review_panel, text=" Multi-Agent Review ")
+        self.left_notebook.add(self.executor_requests_panel, text=" Executor Requests ")
         right_pane = ttk.Frame(paned)
         paned.add(right_pane, weight=55)
         f_live = ttk.LabelFrame(
@@ -395,6 +413,8 @@ class LapoMainWindow:
         self.theme.apply(eff_theme, ui_font_size=eff_ui_pt, dark_gold_borders=eff_gold)
         self.phase_editor.apply_theme()
         self.review_panel.apply_theme()
+        if hasattr(self, "executor_requests_panel"):
+            self.executor_requests_panel.apply_theme()
         self.monitor.apply_theme()
         if log_font_size is not None:
             try:
@@ -418,6 +438,19 @@ class LapoMainWindow:
     def toggle_theme(self) -> None:
         next_name = "light" if self.theme.current["name"] == "dark" else "dark"
         self._apply_ui_appearance(theme_name=next_name, persist=True)
+
+    def _on_executor_request_policy_changed(self, policy: str) -> None:
+        self._settings_state["executor_request_policy"] = str(policy or "manual_approval")
+        if self._orchestrator is not None:
+            try:
+                self._orchestrator.config.executor_request_policy = self._settings_state["executor_request_policy"]
+            except Exception:
+                pass
+        if hasattr(self, "monitor"):
+            self.monitor.append_activity(
+                f"[EXECUTOR REQUESTS] Policy updated -> {self._settings_state['executor_request_policy']}",
+                "info",
+            )
 
     def open_ui_settings_dialog(self) -> None:
         """Compact live UI & Appearance dialog (Theme, UI Font Size, Log Font Size, Soft Gold Borders)."""

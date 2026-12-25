@@ -960,6 +960,46 @@ def build_mcp_server(
             )
 
         @server.tool(
+            name="lapo_list_executor_requests",
+            title="List Executor Locked-File Edit Requests (Contract 1.1)",
+            description="List structured Executor requests asking to unlock finalized files for repair, including Laya triage verdicts.",
+            annotations=ro_annotations,
+        )
+        def lapo_list_executor_requests(
+            status: Optional[str] = None,
+            workspace: Optional[str] = None,
+        ) -> Dict[str, Any]:
+            return _with_workspace(
+                workspace,
+                lambda svc: svc.list_executor_requests(status=status),
+            )
+
+        @server.tool(
+            name="lapo_decide_executor_request",
+            title="Approve or Reject an Executor Locked-File Request (Contract 1.1)",
+            description="Approve (unlock file into Repair Queue and notify Executor) or reject a pending Executor locked-file edit request. Requires non-legacy identity with `manage_review_decisions` permission (denied to observers).",
+            annotations=checks_annotations,
+        )
+        def lapo_decide_executor_request(
+            request_id: str,
+            decision: str,
+            note: str = "",
+            approved: bool = False,
+            idempotency_key: Optional[str] = None,
+            workspace: Optional[str] = None,
+        ) -> Dict[str, Any]:
+            return _with_workspace(
+                workspace,
+                lambda svc: svc.decide_executor_request(
+                    request_id=request_id,
+                    decision=decision,
+                    note=note,
+                    approved=approved,
+                    idempotency_key=idempotency_key,
+                ),
+            )
+
+        @server.tool(
             name="lapo_execution_control",
             title="Control LAPO Executor Lifecycle (Contract 1.1)",
             description="Read ExecutionBridge status (`status`) or issue a validated lifecycle command (`start`, `pause`, `resume`, `stop`). Requires `control_execution` permission.",

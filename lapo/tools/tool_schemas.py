@@ -354,7 +354,9 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
             "description": (
                 "Visually inspect a local image file (PNG, JPG, JPEG, WEBP, BMP, GIF) using the model's "
                 "vision capability. Supports reference photos, product part images, mockups, and browser "
-                "test screenshots inside Workspace (source='workspace', default) or read-only Skills (source='skills')."
+                "test screenshots inside Workspace (source='workspace', default) or read-only Skills (source='skills'). "
+                "LAPO automatically resizes and compresses images for vision VRAM safety; avoid upscaling images "
+                "with scripts and limit attachments to at most 3 images per turn."
             ),
             "parameters": {
                 "type": "object",
@@ -376,7 +378,7 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
                         "type": "integer",
                         "minimum": 256,
                         "maximum": 2048,
-                        "description": "Optional max width/height in pixels (default 1280).",
+                        "description": "Optional max width/height in pixels (256-2048; defaults to project Vision Max Image Dim setting).",
                     },
                 },
                 "required": ["path"],
@@ -392,6 +394,41 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
                 "type": "object",
                 "properties": {"path": {"type": "string"}},
                 "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "request_locked_file_edit",
+            "description": (
+                "Submit a structured request to the human operator / MCP admin asking to unlock a "
+                "finalized locked file from an earlier phase for controlled repair. Laya triages "
+                "the request as actionable/blocking vs ignorable/cosmetic. Never try to bypass "
+                "file locks via run_terminal; use this tool whenever a locked file genuinely needs a fix."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Relative workspace path of the locked file that needs repair.",
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "Clear technical explanation of the bug or defect requiring this edit.",
+                    },
+                    "severity": {
+                        "type": "string",
+                        "enum": ["blocking", "critical", "bug", "minor", "cosmetic"],
+                        "description": "Impact severity of the issue (default 'bug').",
+                    },
+                    "proposed_change": {
+                        "type": "string",
+                        "description": "Concise summary or snippet of the targeted change you plan to apply once unlocked.",
+                    },
+                },
+                "required": ["path", "reason"],
             },
         },
     },

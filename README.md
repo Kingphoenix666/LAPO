@@ -4,10 +4,10 @@
 
 <p align="center"><strong>Long-horizon, phase-gated autonomous coding orchestrator with Multi-Agent Review, TeamHub TLS 1.3 Collaboration, MCP Server &amp; VS Code Thin Client</strong></p>
 
-<p align="center"><a href="https://github.com/Kingphoenix666/LAPO/releases/tag/v1.6.3"><img src="https://img.shields.io/badge/Release-v1.6.3-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-501%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI%20%2B%20MCP-0F766E?style=flat-square" alt="Interface" /></a></p>
+<p align="center"><a href="https://github.com/Kingphoenix666/LAPO/releases/tag/v1.6.4"><img src="https://img.shields.io/badge/Release-v1.6.4-2563EB?style=flat-square" alt="Release" /></a> <a href="https://github.com/Kingphoenix666/LAPO/actions/workflows/ci.yml"><img src="https://github.com/Kingphoenix666/LAPO/actions/workflows/ci.yml/badge.svg" alt="CI" /></a> <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" /></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-514%20passed-16A34A?style=flat-square" alt="Tests" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/Interface-Desktop%20GUI%20%2B%20CLI%20%2B%20MCP-0F766E?style=flat-square" alt="Interface" /></a></p>
 
 <p align="center">
-  <code>501 passed · 8 skipped · 0 failed</code> &nbsp;·&nbsp;
+  <code>514 passed · 8 skipped · 0 failed</code> &nbsp;·&nbsp;
   <code>TeamHub TLS 1.3 Smoke: 12/12</code> &nbsp;·&nbsp;
   <code>Observer Smoke: 9/9</code> &nbsp;·&nbsp;
   <code>VS Code Tests: 12/12</code>
@@ -17,7 +17,7 @@
   <strong>English</strong> &nbsp;|&nbsp;
   <a href="README.fa.md"><strong>فارسی (Persian)</strong></a> &nbsp;|&nbsp;
   <a href="CHANGELOG.md"><strong>Changelog</strong></a> &nbsp;|&nbsp;
-  <a href="docs/releases/v1.6.3.md"><strong>v1.6.3 Release Notes</strong></a> &nbsp;|&nbsp;
+  <a href="docs/releases/v1.6.4.md"><strong>v1.6.4 Release Notes</strong></a> &nbsp;|&nbsp;
   <a href="docs/MULTI_AGENT_REVIEW_GUIDE.md"><strong>Multi-Agent Guide</strong></a> &nbsp;|&nbsp;
   <a href="docs/benchmarks/laya-validation.md"><strong>Laya Benchmark</strong></a> &nbsp;|&nbsp;
   <a href="SECURITY.md"><strong>Security</strong></a>
@@ -37,7 +37,7 @@ Local OpenAI-compatible LLMs (**Strata Engine**, **llama.cpp**, **Ollama**, **LM
 
 ```mermaid
 flowchart LR
-    subgraph Host["Host Machine — LAPO Core v1.6.3"]
+    subgraph Host["Host Machine — LAPO Core v1.6.4"]
         Exec["Primary Executor LLM<br/>Strata / llama.cpp / Ollama / LM Studio"]
         Core["LAPO Orchestrator<br/>Phase Gates · Atomic Patch · SHA-256 Locks · Snapshots"]
         Laya["Laya CPU Sidecar — Optional<br/>Adaptive Effort · PowerShell Guard"]
@@ -75,6 +75,18 @@ flowchart LR
 | **TeamHub Multi-Machine AI Collaboration** | Zero-setup **Auto-TLS 1.3** (ECDSA P-256) with strict pre-auth SHA-256 certificate pinning, single-use `lapo-invite://v1` codes, `TeamClientHelper` (**Start Assisting Host**), `llm_egress_policy`, isolated C2 sessions, fencing leases, 11-step promotion, and one-way Pull Mirror. |
 | **Official MCP Server &amp; VS Code Extension** | Official Python MCP SDK v2 (`.venv_mcp`), Multi-Workspace hot-reloading registry, encrypted DPAPI/POSIX `0600` Credential Vault, live `/events` SSE stream, and thin VS Code extension (`lapo-vscode-1.6.0.vsix`). |
 | **Terminal Security, Proxy &amp; Rollback** | Three terminal profiles (`restricted`, `approved_full_access`, `trusted_full_access`), locked-file restoration (`auto_restore` / `warn_only` / `quarantine`), TCP-probed proxy failover, and milestone + periodic snapshots with instant rollback. |
+
+---
+
+## What's New in v1.6.4
+
+LAPO 1.6.4 adds operator-controlled locked-file repair requests, configurable Vision image sizing, and hard terminal lock protection:
+
+- **Executor Requests Tab &amp; Laya Triage:** The Executor can formally request an unlock via `request_locked_file_edit(path, reason, severity, proposed_change)`. Laya triages each request (`actionable` / `ignorable` / `review`), and operators (GUI **Executor Requests** tab) or MCP Admins (`lapo_list_executor_requests`, `lapo_decide_executor_request`) can **Approve &amp; Unlock** into the Repair Queue + Live Request, or **Reject** with one click.
+- **Configurable Vision Resize &amp; Quality:** Control `vision_max_image_dim` (`0` = original or `256..2048` px, default `1280`) and `vision_jpeg_quality` (`40..95`, default `85`) in Settings (General &amp; Engine) and live hot-reload.
+- **Hard Terminal Internal-State Guard:** `run_terminal` blocks any command attempting to access `.orchestrator/quarantine` or mutate `.orchestrator/`, `locks.json`, `repair_queue.json`, `executor_requests.json`, or `user_request.json` across all terminal profiles (including `trusted_full_access`).
+
+See [v1.6.4 Release Notes](docs/releases/v1.6.4.md) for full details.
 
 ---
 

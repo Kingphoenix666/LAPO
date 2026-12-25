@@ -133,8 +133,9 @@ class FileLockManager:
             return (
                 False,
                 f"LOCKED FILE REJECTION: '{rel_posix}' was finalized in Phase {entry.owner_phase_id} "
-                f"(sha256:{entry.sha256[:12]}). Do NOT modify locked files. "
-                "If a genuine fix is needed, report the blocker and ask the user to authorize Unlock.",
+                f"(sha256:{entry.sha256[:12]}). Do NOT modify locked files or bypass locks via terminal. "
+                "If a genuine fix is needed, call request_locked_file_edit(path, reason, severity, proposed_change) "
+                "so the operator or MCP admin can review Laya's triage and authorize Unlock.",
             )
 
         # 2. Repair queue guard: unlocked file MUST be reread in current session before editing

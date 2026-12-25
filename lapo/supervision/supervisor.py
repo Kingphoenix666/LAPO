@@ -406,6 +406,109 @@ class LayaSupervisor:
             }
         )
         return decision, guidance
+
+    def triage_executor_request(
+        self,
+        *,
+        path: str,
+        reason: str,
+        severity: str = "bug",
+        proposed_change: str = "",
+        phase_id: int = 1,
+    ) -> Dict[str, Any]:
+        """
+        Evaluate whether an Executor's locked-file edit request is an actionable/blocking defect
+        or an ignorable/cosmetic polish item. Combines deterministic signal analysis with Laya
+        sidecar task-complexity classification when Laya is enabled and reachable.
+        """
+        sev_low = str(severity or "bug").strip().lower()
+        combined = f"{reason or ''}\n{proposed_change or ''}".lower()
+
+        blocking_markers = (
+            "crash", "exception", "error", "traceback", "fail", "broken", "bug",
+            "overlap", "unclickable", "blocked", "security", "vulnerability",
+            "mismatch", "undefined", "null", "nan", "freeze", "hang", "leak",
+            "reset", "stale", "missing", "wrong", "regression", "deadlock",
+        )
+        ignorable_markers = (
+            "deprecation warning", "console warning", "cosmetic", "comment",
+            "formatting", "whitespace", "typo in comment", "style only",
+            "minor polish", "optional cleanup", "nitpick", "non-blocking",
+            "refactor only", "rename variable",
+        )
+
+        has_blocking = any(m in combined for m in blocking_markers) or sev_low in ("blocking", "critical", "high")
+        has_ignorable = any(m in combined for m in ignorable_markers) or sev_low in ("cosmetic", "ignorable", "trivial", "nit")
+
+        verdict = "review"
+        recommended_action = "review"
+        rationale = "Requires operator review to confirm whether unlocking the locked file is justified."
+        source = "heuristic"
+        laya_complexity: Optional[str] = None
+        laya_route: Optional[str] = None
+
+        if has_blocking and not has_ignorable:
+            verdict = "actionable"
+            recommended_action = "approve_unlock"
+            rationale = "Defect indicators suggest a functional/blocking issue that warrants controlled repair."
+        elif has_ignorable and not has_blocking:
+            verdict = "ignorable"
+            recommended_action = "reject"
+            rationale = "Request appears cosmetic or non-blocking; keeping the finalized file locked is safer."
+
+        if self.is_enabled():
+            try:
+                dec = self.client.supervise_task(
+                    phase_title=f"Locked-file edit triage: {path}",
+                    description=(
+                        f"File: {path}\nSeverity: {severity}\n"
+                        f"Reason: {(reason or '')[:600]}\n"
+                        f"Proposed Change: {(proposed_change or '')[:600]}"
+                    ),
+                    context_note="Classify whether editing this finalized locked file is critical/complex or simple/ignorable.",
+                )
+                self._record_call_outcome(
+                    kind="task",
+                    ok=dec.ok,
+                    latency_ms=dec.latency_ms,
+                    error_kind=dec.error_kind,
+                )
+                if dec.ok and dec.complexity:
+                    source = "laya"
+                    laya_complexity = str(dec.complexity).strip().upper()
+                    laya_route = str(dec.route or "review")
+                    if laya_complexity in ("CRITICAL", "COMPLEX") and verdict != "ignorable":
+                        verdict = "actionable"
+                        recommended_action = "approve_unlock"
+                        rationale = f"Laya classified this repair as {laya_complexity} (route={laya_route}); unlock recommended."
+                    elif laya_complexity == "SIMPLE" and not has_blocking:
+                        verdict = "ignorable"
+                        recommended_action = "reject"
+                        rationale = f"Laya classified this request as {laya_complexity} with no blocking defect; safe to skip/reject."
+                    else:
+                        rationale = f"Laya complexity={laya_complexity} (route={laya_route}); operator review recommended."
+            except Exception:
+                pass
+
+        result: Dict[str, Any] = {
+            "verdict": verdict,
+            "recommended_action": recommended_action,
+            "source": source,
+            "laya_complexity": laya_complexity,
+            "laya_route": laya_route,
+            "rationale": rationale,
+        }
+        self._append_log(
+            {
+                "event": "executor_request_triage",
+                "phase_id": phase_id,
+                "path": path,
+                "severity": sev_low,
+                "result": result,
+            }
+        )
+        return result
+
     def summary_dict(self) -> Dict[str, Any]:
         with self._lock:
             out = dict(self._stats)

@@ -104,6 +104,8 @@ class WorkspaceTools:
         get_active_report_paths: Optional[Callable[[], List[str]]] = None,
         on_audit_violation: Optional[Callable[[Dict[str, Any]], None]] = None,
         activity_journal: Optional[Any] = None,
+        executor_request_manager: Optional[Any] = None,
+        laya_supervisor: Optional[Any] = None,
     ) -> None:
         self.config = config
         self.workspace_root = config.workspace_dir.resolve()
@@ -112,6 +114,8 @@ class WorkspaceTools:
         self.verification_manager = verification_manager
         self.events = event_bus or EventBus()
         self.activity_journal = activity_journal
+        self.executor_request_manager = executor_request_manager
+        self.laya_supervisor = laya_supervisor
 
         self._get_active_phase_id = get_active_phase_id or (lambda: 1)
         self._get_active_verification_commands = get_active_verification_commands or (lambda: [])
@@ -420,6 +424,81 @@ class WorkspaceTools:
 
         return _format_result(False)
 
+    def _handle_request_locked_file_edit(self, args: Dict[str, Any]) -> str:
+        raw_path = str(args.get("path") or "").strip()
+        if not raw_path:
+            return json.dumps({"ok": False, "error": "path cannot be empty."}, ensure_ascii=False)
+        reason = str(args.get("reason") or "").strip()
+        if not reason:
+            return json.dumps({"ok": False, "error": "reason cannot be empty."}, ensure_ascii=False)
+        severity = str(args.get("severity") or "bug").strip().lower()
+        proposed_change = str(args.get("proposed_change") or "").strip()
+        target, rel_posix = self._resolve_workspace_path(raw_path)
+        if not target.is_file():
+            return json.dumps(
+                {"ok": False, "error": f"File not found in workspace: {rel_posix}"},
+                ensure_ascii=False,
+            )
+        if not self.lock_manager.is_locked(rel_posix):
+            return json.dumps(
+                {
+                    "ok": True,
+                    "status": "already_unlocked",
+                    "path": rel_posix,
+                    "note": (
+                        f"'{rel_posix}' is not currently locked (or is already unlocked in the Repair Queue). "
+                        f"Call read_file('{rel_posix}') and apply your edit directly."
+                    ),
+                },
+                ensure_ascii=False,
+            )
+        mgr = self.executor_request_manager
+        if mgr is None:
+            from lapo.core.executor_request_manager import ExecutorRequestManager
+
+            mgr = ExecutorRequestManager(self.config, event_bus=self.events)
+            self.executor_request_manager = mgr
+        owner_phase_id: Optional[int] = None
+        for entry in self.lock_manager.list_locks_dicts():
+            if entry.get("path") == rel_posix:
+                owner_phase_id = entry.get("owner_phase_id")
+                break
+        req, auto_rejected = mgr.submit_request(
+            rel_posix,
+            reason=reason,
+            severity=severity,
+            proposed_change=proposed_change,
+            phase_id=int(self._get_active_phase_id()),
+            owner_phase_id=owner_phase_id,
+            laya_supervisor=self.laya_supervisor,
+            policy=getattr(self.config, "executor_request_policy", "manual_approval"),
+        )
+        note = (
+            "Request was automatically rejected as ignorable/cosmetic under the workspace policy; "
+            "do NOT modify this locked file and continue with non-locked work."
+            if auto_rejected
+            else (
+                "Request recorded in the 'Executor Requests' tab for the operator / MCP admin to review "
+                "alongside Laya's triage verdict. Wait for approval (a Live Request will notify you once unlocked) "
+                "or continue with unlocked files in the meantime."
+            )
+        )
+        return json.dumps(
+            {
+                "ok": True,
+                "status": req.status,
+                "request_id": req.request_id,
+                "path": req.path,
+                "owner_phase_id": req.owner_phase_id,
+                "severity": req.severity,
+                "laya_triage": req.laya_triage,
+                "auto_rejected": auto_rejected,
+                "note": note,
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+
     def _handle_run_terminal(self, args: Dict[str, Any]) -> str:
         cmd_str = str(args.get("command", "")).strip()
         allowlist = list(self.config.allowed_commands) + list(self._get_active_verification_commands())
@@ -537,6 +616,8 @@ class WorkspaceTools:
                     },
                     ensure_ascii=False,
                 )
+            if name == "request_locked_file_edit":
+                return self._handle_request_locked_file_edit(args)
             if name == "run_checks":
                 suite = self.verification_manager.run_phase_checks(
                     self._get_active_phase_id(),
