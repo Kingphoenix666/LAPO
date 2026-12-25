@@ -270,7 +270,7 @@ pip install -e .
 
 <div dir="rtl">
 
-یا فایل `.whl` آماده را مستقیماً از بخش [GitHub Releases](https://github.com/Kingphoenix666/LAPO/releases/tag/v1.6.0) دریافت و نصب کنید.
+یا فایل `.whl` آماده را مستقیماً از بخش [GitHub Releases](https://github.com/Kingphoenix666/LAPO/releases/tag/v1.6.5) دریافت و نصب کنید.
 
 ### ۲. اجرای LAPO
 
@@ -328,7 +328,7 @@ py -3.11 -m venv .venv_laya
 </div>
 
 ```bash
-pytest -q                                         # کل سوییت رگرسیون (479 تست)
+pytest -q                                         # کل سوییت رگرسیون (566 تست)
 python -m tools.team_smoke                        # 12/12 سناریوی امنیتی TLS 1.3 و همکاری AI
 python -m tools.team_smoke --mode host-subprocess # 5/5 تست ساب‌پراسس واقعی uvicorn
 python -m tools.observer_smoke --mode mock        # 9/9 تست تزریق خطای Multi-Agent
@@ -393,11 +393,8 @@ python -m tools.observer_smoke --mode mock        # 9/9 تست تزریق خطا
 | سند | توضیحات |
 | :--- | :--- |
 | **[راهنمای Multi-Agent Review (فارسی)](docs/MULTI_AGENT_REVIEW_GUIDE.fa.md)** · **[English](docs/MULTI_AGENT_REVIEW_GUIDE.md)** | راهنمای کامل اتاق بازبینی، حالت‌های اختیار، کلیدهای Vault و الگوهای پیکربندی. |
-| **[راهنمای Smoke Test تیم‌هاب](docs/TEAMHUB_SMOKE_TEST.md)** | اجرای ۱۲ سناریوی امنیتی TLS 1.3، فاز C2، دستیار AI ریموت، ساب‌پراسس و پروب زنده. |
-| **[راهنمای Smoke Test ناظرها](docs/OBSERVER_SMOKE_TEST.md)** | تست‌های تزریق خطا (`9/9`) و اجرای زنده روی Strata (`E1`–`E8`). |
 | **[گزارش اعتبارسنجی و بنچمارک Laya](docs/benchmarks/laya-validation.md)** | نتایج رسمی A/B روی SWE-bench Live، آزمایش‌های Flower/OpsDesk و محدودیت‌های آماری. |
 | **[گزارش بنچمارک Flower و هات‌فیکس v1.6.3](docs/benchmarks/flower-v1.6.3-huihui-qwen4.md)** | اجرای زندهٔ ۹ فازی پروژه Flower با `Huihui-Qwen4-35B-A3B` روی Strata `0.2.38`/`0.1.89` و Laya `0.6.0` (`116.25 tok/s`، `96.59%` کش KV، `65/65` تست) و تأیید زندهٔ هات‌فیکس 1.6.3. |
-| **[سند معماری TeamHub و VS Code](docs/LAPO_TEAM_VSCODE_ARCHITECTURE_DECISION.md)** | اصول امنیتی و تصمیم معماری TLS 1.3 Pinning، سشن‌های ایزوله، قفل‌ها و Promotion. |
 | **[سیاست امنیتی](SECURITY.md)** | مدل تهدید، ایزوله‌سازی Vault و گزارش آسیب‌پذیری. |
 
 ---

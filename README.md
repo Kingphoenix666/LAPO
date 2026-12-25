@@ -248,7 +248,7 @@ cd LAPO
 pip install -e .
 ```
 
-Or install a prebuilt `.whl` directly from [GitHub Releases](https://github.com/Kingphoenix666/LAPO/releases/tag/v1.6.0).
+Or install a prebuilt `.whl` directly from [GitHub Releases](https://github.com/Kingphoenix666/LAPO/releases/tag/v1.6.5).
 
 ### 2. Launch LAPO
 
@@ -290,7 +290,7 @@ Configure in **Settings → Laya Supervision → Auto-Detect Local LAPO Sidecar 
 ### 6. Run Verification &amp; Smoke Suites
 
 ```bash
-pytest -q                                         # Full 479-test regression suite
+pytest -q                                         # Full 566-test regression suite
 python -m tools.team_smoke                        # 12/12 TeamHub TLS 1.3 & Multi-AI scenarios
 python -m tools.team_smoke --mode host-subprocess # 5/5 Real uvicorn TeamHost checks
 python -m tools.observer_smoke --mode mock        # 9/9 Multi-Agent Observer fault-injection suite
@@ -349,11 +349,8 @@ python -m tools.observer_smoke --mode mock        # 9/9 Multi-Agent Observer fau
 | Document | Description |
 | :--- | :--- |
 | **[Multi-Agent Review Guide (EN)](docs/MULTI_AGENT_REVIEW_GUIDE.md)** · **[فارسی](docs/MULTI_AGENT_REVIEW_GUIDE.fa.md)** | Complete guide to Review Room, Authority Modes, Vault keys, and configuration recipes. |
-| **[TeamHub Smoke Test Guide](docs/TEAMHUB_SMOKE_TEST.md)** | Running `T1`–`T12` TLS 1.3 security, Phase C2, Remote AI Helper, subprocess, and live Host probes. |
-| **[Observer Smoke Test Guide](docs/OBSERVER_SMOKE_TEST.md)** | Deterministic mock fault injection (`9/9`) and live Strata E2E (`E1`–`E8`) validation. |
 | **[Laya Validation &amp; Benchmark Report](docs/benchmarks/laya-validation.md)** | Official SWE-bench Live A/B results, Flower &amp; OpsDesk experiments, and statistical disclosures. |
 | **[v1.6.3 Flower Benchmark &amp; Hotfix Report](docs/benchmarks/flower-v1.6.3-huihui-qwen4.md)** | Live 9-phase 3D Flower run (`Huihui-Qwen4-35B-A3B` + Strata `0.2.38`/`0.1.89` + Laya `0.6.0`, `116.25 tok/s`, `96.59%` KV reuse, `65/65` tests) &amp; v1.6.3 hotfix verification. |
-| **[TeamHub &amp; VS Code Architecture Decision](docs/LAPO_TEAM_VSCODE_ARCHITECTURE_DECISION.md)** | Security invariants and ADR for TLS 1.3 pinning, isolated sessions, leases, and 11-step promotion. |
 | **[Security Policy](SECURITY.md)** | Threat model, credential vault isolation, and vulnerability disclosure. |
 
 ---
