@@ -23,7 +23,7 @@ from lapo.supervision.models import (
 from lapo.supervision.supervisor import LayaSupervisor, _extract_task_excerpt
 class TestV150ReleaseReadiness(unittest.TestCase):
     def test_version_is_150(self) -> None:
-        self.assertEqual(lapo.__version__, "1.6.4")
+        self.assertEqual(lapo.__version__, "1.6.5")
     def test_extract_task_excerpt_focuses_on_phase_task_after_long_header(self) -> None:
         shared_header = "### PROJECT GOAL\n" + ("Shared architecture boilerplate. " * 90)
         prompt = (

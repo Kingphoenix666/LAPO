@@ -141,9 +141,22 @@ def _wrap_powershell_utf8(full_argv: List[str]) -> List[str]:
     return full_argv
 
 
+_STREAM_CHUNK_SIZE = 65536
+
+
+def _sha256_file_streaming(path: Path) -> str:
+    """Compute SHA-256 digest using bounded chunked disk reads (never buffers whole file in RAM)."""
+    hasher = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(_STREAM_CHUNK_SIZE), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
 def snapshot_workspace_files(workspace_root: Path) -> Dict[str, str]:
     """Return a mapping of relative POSIX file path -> sha256 hex digest for all tracked workspace files."""
     snap: Dict[str, str] = {}
+    workspace_root = Path(workspace_root).resolve()
     if not workspace_root.is_dir():
         return snap
     for root_dir, dirnames, filenames in os.walk(workspace_root):
@@ -156,9 +169,12 @@ def snapshot_workspace_files(workspace_root: Path) -> Dict[str, str]:
             ):
                 continue
             p = Path(root_dir) / fname
+            if p.is_symlink():
+                continue
             try:
-                rel = p.resolve().relative_to(workspace_root).as_posix()
-                snap[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
+                resolved = p.resolve()
+                rel = resolved.relative_to(workspace_root).as_posix()
+                snap[rel] = _sha256_file_streaming(resolved)
             except Exception:
                 continue
     return snap
@@ -179,6 +195,7 @@ def diff_workspace_snapshots(
 
 def compute_worktree_fingerprint(workspace_root: Path) -> str:
     hasher = hashlib.sha256()
+    workspace_root = Path(workspace_root).resolve()
     collected: List[Path] = []
 
     if workspace_root.is_dir():
@@ -191,14 +208,20 @@ def compute_worktree_fingerprint(workspace_root: Path) -> str:
                     or fname.startswith("readed_user_request_")
                 ):
                     continue
-                collected.append(Path(root_dir) / fname)
+                p = Path(root_dir) / fname
+                if p.is_symlink():
+                    continue
+                collected.append(p)
 
     for p in sorted(collected):
         try:
-            rel = p.resolve().relative_to(workspace_root).as_posix()
+            resolved = p.resolve()
+            rel = resolved.relative_to(workspace_root).as_posix()
             hasher.update(rel.encode("utf-8"))
             hasher.update(b"\0")
-            hasher.update(p.read_bytes())
+            with resolved.open("rb") as fh:
+                for chunk in iter(lambda: fh.read(_STREAM_CHUNK_SIZE), b""):
+                    hasher.update(chunk)
             hasher.update(b"\0")
         except Exception:
             continue

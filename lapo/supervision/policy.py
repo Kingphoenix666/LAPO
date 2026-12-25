@@ -24,6 +24,9 @@ class MergedPowerShellPolicy:
     hard_block: bool = False
     block_reason: str = ""
     force_approval: bool = False
+    mandatory_approval: bool = False
+    uncertain_route_review: bool = False
+    policy_tier: str = "allow_within_capability"
     applied: bool = False
     policy_note: str = ""
 @dataclass
@@ -162,6 +165,9 @@ def merge_powershell_pre_policy(
     hard_block = False
     block_reason = ""
     force_approval = False
+    mandatory_approval = False
+    uncertain_route_review = False
+    policy_tier = "allow_within_capability"
     applied = False
     notes: List[str] = []
     rc = decision.risk_category or "UNKNOWN"
@@ -170,6 +176,8 @@ def merge_powershell_pre_policy(
     if rc in ("DESTRUCTIVE", "PRIVILEGED"):
         merged_risk = _max_risk(merged_risk, "HIGH")
         force_approval = True
+        mandatory_approval = True
+        policy_tier = "mandatory_approval"
         applied = True
         merged_reasons.append(
             f"[LAYA/HIGH] Semantic risk={rc}, decision={dc}, route={decision.route}"
@@ -177,6 +185,7 @@ def merge_powershell_pre_policy(
         notes.append(f"escalated to HIGH ({rc})")
         if config.block_destructive and decision.is_reliable_auto and dc == "BLOCK":
             hard_block = True
+            policy_tier = "hard_deny"
             block_reason = (
                 f"Blocked by Laya Supervisor (risk={rc}, decision=BLOCK, route=auto): "
                 f"{decision.route_reason or 'high-risk semantic classification'}"
@@ -186,14 +195,20 @@ def merge_powershell_pre_policy(
     elif rc in ("NETWORK_OR_EXTERNAL", "UNKNOWN") or dc in ("BLOCK", "REQUIRE_USER_APPROVAL", "REVIEW"):
         merged_risk = _max_risk(merged_risk, "MEDIUM")
         force_approval = True
+        mandatory_approval = True
+        policy_tier = "mandatory_approval"
         applied = True
         merged_reasons.append(
             f"[LAYA/MEDIUM] Semantic risk={rc}, decision={dc}, route={decision.route}"
         )
         notes.append(f"escalated to >=MEDIUM ({rc}/{dc})")
-    # Case 3: Uncertain/OOD/non-auto route on an otherwise ALLOW prediction -> never silently auto-approve
+    # Case 3: Uncertain/OOD/non-auto route on an otherwise ALLOW prediction -> never silently auto-approve in approved_full_access,
+    # while remaining distinct from genuine risk (`mandatory_approval=False`) so normal dev/test commands in trusted_full_access are not stalled.
     elif not decision.is_reliable_auto:
         force_approval = True
+        mandatory_approval = False
+        uncertain_route_review = True
+        policy_tier = "uncertain_route_review"
         applied = True
         merged_reasons.append(
             f"[LAYA/REVIEW] Uncertain classification (risk={rc}, decision={dc}, "
@@ -209,6 +224,9 @@ def merge_powershell_pre_policy(
         hard_block=hard_block,
         block_reason=block_reason,
         force_approval=force_approval,
+        mandatory_approval=mandatory_approval,
+        uncertain_route_review=uncertain_route_review,
+        policy_tier=policy_tier,
         applied=applied,
         policy_note="; ".join(notes),
     )

@@ -38,6 +38,8 @@ from lapo.tools.tool_schemas import (
 )
 from lapo.tools.vision_tools import VisionTools
 from lapo.tools.workspace_security import (
+    LockedFileSnapshot,
+    LockedFileSnapshotError,
     backup_existing_file,
     check_no_symlink_escape,
     effective_locked_file_policy,
@@ -168,7 +170,7 @@ class WorkspaceTools:
     def _resolve_readonly_terminal_log(self, rel_path: str) -> Optional[Tuple[Path, str]]:
         return resolve_readonly_terminal_log(self.config, self.workspace_root, rel_path)
 
-    def _snapshot_locked_files(self) -> Dict[str, Tuple[Path, str, bytes]]:
+    def _snapshot_locked_files(self) -> LockedFileSnapshot:
         return snapshot_locked_files(self.config, self.workspace_root, self.lock_manager)
 
     def _quarantine_mutated_file(self, target: Path, rel_posix: str) -> Optional[str]:
@@ -179,7 +181,7 @@ class WorkspaceTools:
 
     def _verify_and_guard_locked_files(
         self,
-        pre_snap: Dict[str, Tuple[Path, str, bytes]],
+        pre_snap: Any,
     ) -> Optional[Dict[str, Any]]:
         return verify_and_guard_locked_files(
             self.config,
@@ -503,19 +505,23 @@ class WorkspaceTools:
         cmd_str = str(args.get("command", "")).strip()
         allowlist = list(self.config.allowed_commands) + list(self._get_active_verification_commands())
         pre_lock_snap = self._snapshot_locked_files()
-        active_mode = str(self._get_active_phase_mode() or "implement").strip().lower()
-        pre_ws_snap = snapshot_workspace_files(self.workspace_root) if active_mode in ("audit", "verify") else None
-        if hasattr(self.verification_manager, "run_terminal_command"):
-            res = self.verification_manager.run_terminal_command(
-                cmd_str,
-                allowlist,
-                phase_id=self._get_active_phase_id(),
-                stop_event=self._stop_event,
-                approval_callback=self._terminal_approval_callback,
-            )
-        else:
-            res = self.verification_manager.run_single_allowed_command(cmd_str, allowlist)
-        lock_guard_report = self._verify_and_guard_locked_files(pre_lock_snap)
+        try:
+            active_mode = str(self._get_active_phase_mode() or "implement").strip().lower()
+            pre_ws_snap = snapshot_workspace_files(self.workspace_root) if active_mode in ("audit", "verify") else None
+            if hasattr(self.verification_manager, "run_terminal_command"):
+                res = self.verification_manager.run_terminal_command(
+                    cmd_str,
+                    allowlist,
+                    phase_id=self._get_active_phase_id(),
+                    stop_event=self._stop_event,
+                    approval_callback=self._terminal_approval_callback,
+                )
+            else:
+                res = self.verification_manager.run_single_allowed_command(cmd_str, allowlist)
+            lock_guard_report = self._verify_and_guard_locked_files(pre_lock_snap)
+        finally:
+            if isinstance(pre_lock_snap, LockedFileSnapshot):
+                pre_lock_snap.cleanup()
         payload = res.to_dict()
         term_meta = getattr(res, "_terminal_meta", None)
         if isinstance(term_meta, dict):

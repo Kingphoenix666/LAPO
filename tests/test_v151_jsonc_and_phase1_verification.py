@@ -40,7 +40,7 @@ def _git_commit_all(ws: Path, msg: str) -> None:
 
 class TestV151JsoncAndPhase1Verification(unittest.TestCase):
     def test_version_is_1_5_1(self) -> None:
-        self.assertEqual(lapo.__version__, "1.6.4")
+        self.assertEqual(lapo.__version__, "1.6.5")
 
     def test_jsonc_parser_handles_comments_trailing_commas_bom_and_urls(self) -> None:
         sample = (

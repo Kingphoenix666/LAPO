@@ -87,7 +87,26 @@ class PhaseManager:
             completed_phase_ids=[],
         )
         self.save()
+        try:
+            from lapo.core.verification_manifest import VerificationManifest
+
+            VerificationManifest(self.config).pin_plan(self.plan)
+        except Exception:
+            pass
         return self.plan
+
+    def verify_plan_integrity(self) -> Tuple[bool, str]:
+        """Verify that loaded phase definitions still match the canonical `plan_id` hash."""
+        if self.plan is None:
+            return False, "PhasePlan is not initialized."
+        expected = compute_plan_id(self.plan.phases)
+        if expected != self.plan.plan_id:
+            return (
+                False,
+                f"PLAN_INTEGRITY_MISMATCH: phase_execution_plan.json was altered "
+                f"(expected plan_id={self.plan.plan_id}, computed={expected}).",
+            )
+        return True, "ok"
 
     def load(self) -> Optional[PhasePlan]:
         data = read_json_safe(self.config.plan_file)

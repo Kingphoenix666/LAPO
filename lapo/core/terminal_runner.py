@@ -18,15 +18,23 @@ from typing import Any, Dict, List, Optional, Tuple
 from lapo.config import RuntimeConfig
 from lapo.core.process_tree import (
     _ELEVATION_BLOCKED_EXES,
+    JobObjectContainmentError,
+    Win32JobProcess,
     _WindowsJobObject,
     kill_process_tree,
     resolve_shell_argv,
     resolve_shell_candidates,
+    spawn_win32_suspended_in_job,
 )
 from lapo.core.terminal_security import (
     TerminalApprovalCallback,
     TerminalApprovalRequest,
+    TerminalPolicyDecision,
+    TerminalPolicyTier,
     analyze_command_risk,
+    classify_terminal_policy,
+    is_process_escape_command,
+    is_protected_orchestrator_access,
     is_protected_orchestrator_mutation,
     redact_secrets,
     strip_ansi_codes,
@@ -144,10 +152,28 @@ class TerminalRunner:
         self,
         candidates: List[Tuple[List[str], str]],
         popen_kwargs: Dict[str, Any],
-    ) -> Tuple[subprocess.Popen[str], str]:
+        win_job: Optional[_WindowsJobObject] = None,
+    ) -> Tuple[Any, str]:
         last_err: Optional[OSError] = None
         for idx, (argv, shell_name) in enumerate(candidates):
             try:
+                if sys.platform == "win32":
+                    if win_job is None or not win_job.is_available:
+                        detail = (
+                            win_job.last_error_message
+                            if win_job is not None and win_job.last_error_message
+                            else "Win32 Job Object unavailable"
+                        )
+                        raise JobObjectContainmentError(
+                            f"Refusing uncontained Windows shell launch: {detail}"
+                        )
+                    proc = spawn_win32_suspended_in_job(
+                        argv,
+                        cwd=popen_kwargs.get("cwd"),
+                        env=popen_kwargs.get("env"),
+                        win_job=win_job,
+                    )
+                    return proc, shell_name
                 proc = subprocess.Popen(argv, **popen_kwargs)
                 return proc, shell_name
             except OSError as err:
@@ -182,10 +208,27 @@ class TerminalRunner:
         risk_reasons: List[str],
         approval_callback: Optional[TerminalApprovalCallback],
         force_approval: bool = False,
+        policy_tier: TerminalPolicyTier = TerminalPolicyTier.ALLOW_WITHIN_CAPABILITY,
     ) -> Tuple[str, str]:
         if profile != "approved_full_access":
-            return "auto_trusted", "Trusted Full Access profile"
-        if not force_approval and risk_level == "LOW" and self.is_low_risk_auto_approved(phase_id):
+            if policy_tier == TerminalPolicyTier.MANDATORY_APPROVAL:
+                # Mandatory approval commands (deterministic HIGH risk or Laya semantic risk)
+                # cannot bypass operator approval even under `trusted_full_access`.
+                pass
+            elif policy_tier == TerminalPolicyTier.UNCERTAIN_ROUTE_REVIEW:
+                return (
+                    "auto_trusted_uncertain_review",
+                    "Trusted Full Access profile (audited Laya uncertain-route pass-through)",
+                )
+            else:
+                return "auto_trusted", "Trusted Full Access profile"
+        if (
+            profile == "approved_full_access"
+            and policy_tier == TerminalPolicyTier.ALLOW_WITHIN_CAPABILITY
+            and not force_approval
+            and risk_level == "LOW"
+            and self.is_low_risk_auto_approved(phase_id)
+        ):
             return (
                 "auto_approved_low_risk",
                 f"Auto-approved LOW-risk command for Phase {phase_id}",
@@ -203,15 +246,23 @@ class TerminalRunner:
         )
         self.events.emit(
             EventType.TERMINAL_APPROVAL_REQUIRED,
-            f"[TERMINAL APPROVAL REQUIRED] ({resolved_shell}, risk={risk_level}): {self.sanitize_text(cmd_clean)[:140]}",
+            f"[TERMINAL APPROVAL REQUIRED] ({resolved_shell}, risk={risk_level}, tier={policy_tier.value}): "
+            f"{self.sanitize_text(cmd_clean)[:140]}",
             data=req.to_dict(),
             level="warning",
         )
         if approval_callback is None:
-            msg = (
-                "TERMINAL_APPROVAL_UNAVAILABLE: Profile 'approved_full_access' requires interactive "
-                "user approval for every command, but no approval handler is attached (e.g. non-interactive mode)."
-            )
+            if profile == "trusted_full_access" and policy_tier == TerminalPolicyTier.MANDATORY_APPROVAL:
+                msg = (
+                    "TERMINAL_APPROVAL_UNAVAILABLE: Command classified as MANDATORY_APPROVAL "
+                    f"(risk={risk_level}) requires explicit operator approval even under "
+                    "'trusted_full_access', but no approval handler is attached."
+                )
+            else:
+                msg = (
+                    "TERMINAL_APPROVAL_UNAVAILABLE: Profile 'approved_full_access' requires interactive "
+                    "user approval for every command, but no approval handler is attached (e.g. non-interactive mode)."
+                )
             self.append_audit_record(
                 {
                     "phase_id": phase_id,
@@ -221,6 +272,7 @@ class TerminalRunner:
                     "command": cmd_clean,
                     "risk_level": risk_level,
                     "risk_reasons": risk_reasons,
+                    "policy_tier": policy_tier.value,
                     "approval_decision": "blocked_no_approver",
                     "approval_note": msg,
                     "exit_code": -1,
@@ -235,7 +287,11 @@ class TerminalRunner:
 
         approved, note = approval_callback(req)
         raw_note = note or ""
-        enable_low_auto = approved and (AUTO_APPROVE_LOW_RISK_NOTE_TOKEN in raw_note)
+        enable_low_auto = (
+            approved
+            and profile == "approved_full_access"
+            and (AUTO_APPROVE_LOW_RISK_NOTE_TOKEN in raw_note)
+        )
         clean_note = raw_note.replace(AUTO_APPROVE_LOW_RISK_NOTE_TOKEN, "").strip()
         approval_note = clean_note or ("Approved by user" if approved else "Denied by user")
         if enable_low_auto:
@@ -257,6 +313,7 @@ class TerminalRunner:
                     "command": cmd_clean,
                     "risk_level": risk_level,
                     "risk_reasons": risk_reasons,
+                    "policy_tier": policy_tier.value,
                     "approval_decision": "denied",
                     "approval_note": approval_note,
                     "exit_code": -1,
@@ -304,7 +361,11 @@ class TerminalRunner:
         if profile not in ("approved_full_access", "trusted_full_access"):
             raise PermissionError(f"Full Access shell execution is disabled under terminal profile '{profile}'.")
 
-        blocked_internal, block_reason = is_protected_orchestrator_mutation(cmd_clean)
+        blocked_internal, block_reason = is_protected_orchestrator_access(
+            cmd_clean,
+            workspace_root=self.workspace_root,
+            state_dir=self.config.orchestrator_dir,
+        )
         if blocked_internal:
             self.append_audit_record(
                 {
@@ -315,6 +376,7 @@ class TerminalRunner:
                     "command": cmd_clean,
                     "risk_level": "HIGH",
                     "risk_reasons": [f"[HIGH] {block_reason}"],
+                    "policy_tier": TerminalPolicyTier.HARD_DENY.value,
                     "approval_decision": "blocked_internal_state_guard",
                     "approval_note": block_reason,
                     "exit_code": -1,
@@ -332,6 +394,35 @@ class TerminalRunner:
             )
             raise PermissionError(f"TERMINAL_INTERNAL_STATE_GUARD: {block_reason}")
 
+        blocked_escape, escape_reason = is_process_escape_command(cmd_clean)
+        if blocked_escape:
+            self.append_audit_record(
+                {
+                    "phase_id": phase_id,
+                    "profile": profile,
+                    "shell": term_cfg.shell,
+                    "cwd": str(self.workspace_root),
+                    "command": cmd_clean,
+                    "risk_level": "HIGH",
+                    "risk_reasons": [f"[HIGH] {escape_reason}"],
+                    "policy_tier": TerminalPolicyTier.HARD_DENY.value,
+                    "approval_decision": "blocked_process_escape_guard",
+                    "approval_note": escape_reason,
+                    "exit_code": -1,
+                    "passed": False,
+                    "duration_s": 0.0,
+                    "timed_out": False,
+                    "stopped_by_user": False,
+                    "process_tree_killed": False,
+                }
+            )
+            self.events.emit(
+                EventType.TERMINAL_EXECUTED,
+                f"[TERMINAL BLOCKED / PROCESS ESCAPE GUARD] {self.sanitize_text(cmd_clean)[:120]} ({escape_reason})",
+                level="error",
+            )
+            raise PermissionError(f"TERMINAL_PROCESS_ESCAPE_GUARD: {escape_reason}")
+
         effective_timeout = int(timeout_s if timeout_s is not None else term_cfg.command_timeout_s)
         risk_level, risk_reasons = analyze_command_risk(cmd_clean)
         candidates = resolve_shell_candidates(term_cfg.shell, cmd_clean)
@@ -339,6 +430,11 @@ class TerminalRunner:
 
         laya_pre_meta: Optional[Dict[str, Any]] = None
         force_approval = False
+        laya_hard_block = False
+        laya_block_reason = ""
+        laya_mandatory_approval = False
+        laya_uncertain_route = False
+        laya_policy_note = ""
         if self.laya_supervisor is not None and self.laya_supervisor.is_enabled():
             laya_pre_dec, laya_pre_pol = self.laya_supervisor.supervise_powershell_pre(
                 command=cmd_clean,
@@ -352,6 +448,11 @@ class TerminalRunner:
             risk_level = laya_pre_pol.risk_level
             risk_reasons = laya_pre_pol.risk_reasons
             force_approval = laya_pre_pol.force_approval
+            laya_hard_block = laya_pre_pol.hard_block
+            laya_block_reason = laya_pre_pol.block_reason
+            laya_mandatory_approval = bool(getattr(laya_pre_pol, "mandatory_approval", False))
+            laya_uncertain_route = bool(getattr(laya_pre_pol, "uncertain_route_review", False))
+            laya_policy_note = laya_pre_pol.policy_note
             laya_pre_meta = {
                 "mode": self.laya_supervisor.mode,
                 "ok": laya_pre_dec.ok,
@@ -364,36 +465,53 @@ class TerminalRunner:
                 "applied": laya_pre_pol.applied,
                 "hard_block": laya_pre_pol.hard_block,
                 "force_approval": laya_pre_pol.force_approval,
+                "mandatory_approval": laya_mandatory_approval,
+                "uncertain_route_review": laya_uncertain_route,
+                "policy_tier": getattr(laya_pre_pol, "policy_tier", "allow_within_capability"),
                 "policy_note": laya_pre_pol.policy_note,
                 "error_kind": laya_pre_dec.error_kind,
             }
-            if laya_pre_pol.hard_block:
-                self.append_audit_record(
-                    {
-                        "phase_id": phase_id,
-                        "profile": profile,
-                        "shell": resolved_shell,
-                        "cwd": str(self.workspace_root),
-                        "command": cmd_clean,
-                        "risk_level": risk_level,
-                        "risk_reasons": risk_reasons,
-                        "approval_decision": "blocked_by_laya",
-                        "approval_note": laya_pre_pol.block_reason,
-                        "laya_pre": laya_pre_meta,
-                        "exit_code": -1,
-                        "passed": False,
-                        "duration_s": 0.0,
-                        "timed_out": False,
-                        "stopped_by_user": False,
-                        "process_tree_killed": False,
-                    }
-                )
-                self.events.emit(
-                    EventType.TERMINAL_EXECUTED,
-                    f"[TERMINAL BLOCKED BY LAYA] {self.sanitize_text(cmd_clean)[:120]} ({laya_pre_pol.block_reason})",
-                    level="warning",
-                )
-                raise PermissionError(f"TERMINAL_COMMAND_BLOCKED_BY_LAYA: {laya_pre_pol.block_reason}")
+
+        policy_decision = classify_terminal_policy(
+            command=cmd_clean,
+            deterministic_risk=risk_level,
+            deterministic_reasons=risk_reasons,
+            workspace_root=self.workspace_root,
+            state_dir=self.config.orchestrator_dir,
+            laya_hard_block=laya_hard_block,
+            laya_block_reason=laya_block_reason,
+            laya_mandatory_approval=laya_mandatory_approval,
+            laya_uncertain_route=laya_uncertain_route,
+            laya_policy_note=laya_policy_note,
+        )
+        if policy_decision.tier == TerminalPolicyTier.HARD_DENY:
+            self.append_audit_record(
+                {
+                    "phase_id": phase_id,
+                    "profile": profile,
+                    "shell": resolved_shell,
+                    "cwd": str(self.workspace_root),
+                    "command": cmd_clean,
+                    "risk_level": policy_decision.risk_level,
+                    "risk_reasons": policy_decision.risk_reasons,
+                    "policy_tier": policy_decision.tier.value,
+                    "approval_decision": "blocked_by_laya" if laya_hard_block else "blocked_policy_hard_deny",
+                    "approval_note": policy_decision.reason,
+                    "laya_pre": laya_pre_meta,
+                    "exit_code": -1,
+                    "passed": False,
+                    "duration_s": 0.0,
+                    "timed_out": False,
+                    "stopped_by_user": False,
+                    "process_tree_killed": False,
+                }
+            )
+            self.events.emit(
+                EventType.TERMINAL_EXECUTED,
+                f"[TERMINAL BLOCKED BY LAYA] {self.sanitize_text(cmd_clean)[:120]} ({policy_decision.reason})",
+                level="warning",
+            )
+            raise PermissionError(f"{policy_decision.code}: {policy_decision.reason}")
 
         approval_decision, approval_note = self._enforce_approval_gate(
             cmd_clean=cmd_clean,
@@ -405,6 +523,7 @@ class TerminalRunner:
             risk_reasons=risk_reasons,
             approval_callback=approval_callback,
             force_approval=force_approval,
+            policy_tier=policy_decision.tier,
         )
 
         start_mono = time.monotonic()
@@ -427,13 +546,49 @@ class TerminalRunner:
             popen_kwargs["start_new_session"] = True
 
         try:
-            proc, resolved_shell = self._spawn_shell_with_fallback(candidates, popen_kwargs)
+            proc, resolved_shell = self._spawn_shell_with_fallback(
+                candidates,
+                popen_kwargs,
+                win_job=win_job,
+            )
+        except JobObjectContainmentError as err:
+            if win_job is not None:
+                win_job.close()
+            self.append_audit_record(
+                {
+                    "phase_id": phase_id,
+                    "profile": profile,
+                    "shell": resolved_shell,
+                    "cwd": str(self.workspace_root),
+                    "command": cmd_clean,
+                    "risk_level": risk_level,
+                    "risk_reasons": risk_reasons,
+                    "policy_tier": policy_decision.tier.value,
+                    "approval_decision": "blocked_job_object_containment",
+                    "approval_note": str(err),
+                    "exit_code": -1,
+                    "passed": False,
+                    "duration_s": 0.0,
+                    "timed_out": False,
+                    "stopped_by_user": False,
+                    "process_tree_killed": False,
+                    "job_object_assigned": False,
+                }
+            )
+            self.events.emit(
+                EventType.TERMINAL_EXECUTED,
+                f"[TERMINAL BLOCKED / JOB CONTAINMENT] {self.sanitize_text(cmd_clean)[:120]} ({err})",
+                level="error",
+            )
+            raise PermissionError(f"TERMINAL_JOB_OBJECT_CONTAINMENT_FAILED: {err}") from err
         except Exception:
             if win_job is not None:
                 win_job.close()
             raise
 
-        job_assigned = bool(win_job and win_job.is_available and win_job.assign_pid(proc.pid))
+        # On Windows, `spawn_win32_suspended_in_job` already verified `IsProcessInJob`
+        # before calling `ResumeThread`, so a successful spawn guarantees containment.
+        job_assigned = bool(sys.platform == "win32" and win_job is not None and win_job.is_available)
         stdout_chunks: List[str] = []
         stderr_chunks: List[str] = []
 
@@ -479,6 +634,8 @@ class TerminalRunner:
             t_out.join(timeout=2.0)
             t_err.join(timeout=2.0)
         finally:
+            if hasattr(proc, "close_handles"):
+                proc.close_handles()
             if win_job is not None:
                 win_job.close()
 
@@ -560,6 +717,7 @@ class TerminalRunner:
             "profile": profile,
             "shell": resolved_shell,
             "risk_level": risk_level,
+            "policy_tier": policy_decision.tier.value,
             "approval_decision": approval_decision,
             "timed_out": timed_out,
             "stopped_by_user": stopped_by_user,
@@ -581,6 +739,7 @@ class TerminalRunner:
             "command": cmd_clean,
             "risk_level": risk_level,
             "risk_reasons": risk_reasons,
+            "policy_tier": policy_decision.tier.value,
             "approval_decision": approval_decision,
             "approval_note": approval_note,
             "exit_code": exit_code,

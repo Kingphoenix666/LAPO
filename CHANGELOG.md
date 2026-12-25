@@ -2,6 +2,30 @@
 All notable changes to **LAPO (Local AI Project Orchestrator)** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ---
+## [1.6.5] - 2026-12-25
+> Security & reliability hardening release closing terminal bypass, memory-buffering, and verification TOCTOU gaps across Windows and POSIX environments.
+
+### Security / Hardening
+- **Stage 1 — Terminal Internal-State Guard & Process-Tree Hardening (`lapo/core/terminal_security.py`, `lapo/core/process_tree.py`, `lapo/core/terminal_runner.py`):**
+  - Hardened `is_protected_orchestrator_mutation()` against PowerShell/Bash obfuscation, path/quote evasion, and external state-root references across all terminal profiles (including `trusted_full_access`).
+  - Hardened process-tree termination and Windows Job Object isolation so timed-out or stopped commands cleanly terminate descendant processes without leaking background workers.
+- **Stage 2 — Streaming Disk-Backed Locked-File Snapshots & Fail-Closed Restore (`lapo/tools/workspace_security.py`, `lapo/tools/workspace_tools.py`, `lapo/core/worktree_inspector.py`):**
+  - Replaced in-memory `Path.read_bytes()` locked-file snapshots with canonical disk-backed streaming snapshots (`LockedFileSnapshot` under `<state_dir>/_lock_snapshots/`) using bounded 64 KiB chunked I/O and streaming SHA-256 verification.
+  - Eliminated silent skipping of locked files larger than `max_file_size_bytes` and converted `snapshot_workspace_files()` / `compute_worktree_fingerprint()` to streaming chunked hashing.
+  - Enforced strict **fail-closed** (`LockedFileSnapshotError`) semantics on missing/symlinked locked files, pre-execution hash mismatches against `locks.json`, storage I/O errors, missing/tampered `manifest.json`, and corrupted snapshot blobs — forbidding unverified auto-restores — with guaranteed `finally` cleanup.
+- **Stage 3 — Verification Run Manifest & TOCTOU Integrity Guard (`lapo/core/verification_manifest.py`, `lapo/core/verification_manager.py`, `lapo/core/phase_manager.py`):**
+  - Added `VerificationManifest` (`<state_dir>/verification_manifest.json`) automatically pinned on `PhaseManager.create_plan()` (and via `VerificationManager.pin_phase_verification()`), recording canonical phase verification command lists and streaming SHA-256 digests of referenced workspace scripts/configs.
+  - Enforced pre-run fail-closed rejection (`VERIFICATION_MANIFEST_TAMPERED`) if pinned commands or verification scripts were modified/deleted before execution.
+  - Enforced post-run live TOCTOU detection (`VERIFICATION_TOCTOU_VIOLATION`) that invalidates a verification result (`passed=False`, `status="failed"`, never cached) **even when `exit_code == 0`** if any referenced verification script/config or pinned file was mutated during execution.
+  - Added `PhaseManager.verify_plan_integrity()` to detect on-disk tampering of `phase_execution_plan.json` against canonical `plan_id`.
+
+### Added
+- **Stage 1–3 Regression Suites:**
+  - `tests/test_v165_stage1_terminal_and_job_hardening.py`
+  - `tests/test_v165_stage2_streaming_snapshots.py`
+  - `tests/test_v165_stage3_verification_toctou.py`
+
+---
 ## [1.6.4] - 2026-12-25
 > Operator-control, Vision ergonomics, and terminal-lock hardening release. Adds the **Executor Requests** tab with Laya triage & MCP admin approval, configurable Vision resize/JPEG quality settings, and a hard terminal guard blocking `.orchestrator/` tampering across all terminal profiles.
 

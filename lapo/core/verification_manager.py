@@ -39,6 +39,7 @@ from lapo.core.verification_cache import (
     is_cacheable_verification_command,
     runner_runtime_fingerprint,
 )
+from lapo.core.verification_manifest import VerificationManifest
 from lapo.events import EventBus, EventType
 from lapo.models import (
     VerificationCommandResult,
@@ -526,6 +527,28 @@ class VerificationManager:
         )
         return res
 
+    def _get_verification_manifest(self) -> VerificationManifest:
+        manifest = getattr(self, "_verification_manifest", None)
+        if manifest is None:
+            manifest = VerificationManifest(self.config)
+            self._verification_manifest = manifest
+        return manifest
+
+    def pin_phase_verification(
+        self,
+        phase_id: int,
+        commands: List[str],
+        *,
+        plan_id: Optional[str] = None,
+        extra_files: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        return self._get_verification_manifest().pin_phase(
+            phase_id,
+            commands,
+            plan_id=plan_id,
+            extra_files=extra_files,
+        )
+
     def _get_verification_cache(self) -> VerificationCache:
         cache = getattr(self, "_verification_cache", None)
         if cache is None:
@@ -584,6 +607,8 @@ class VerificationManager:
                 f"[{log_prefix} CACHE BYPASS Phase {phase_id}] `{cmd}` not cached ({cache_reason}).",
                 level="info",
             )
+        manifest = self._get_verification_manifest()
+        pre_targets = manifest.snapshot_command_targets([cmd])
         self.events.emit(EventType.LOG, f"[{log_prefix} Phase {phase_id}] Running: {cmd}")
         try:
             res = self.run_single_allowed_command(cmd, allowlist, timeout_s=timeout_s)
@@ -596,6 +621,25 @@ class VerificationManager:
                 stderr=strip_ansi(str(err)),
                 duration_s=0.0,
             )
+        post_ok, toctou_violations = manifest.verify_post_run(phase_id, pre_targets)
+        if not post_ok:
+            violation_summary = "; ".join(
+                f"{v.get('code')}:{v.get('path', '')}" for v in toctou_violations
+            )
+            toctou_msg = (
+                f"VERIFICATION_TOCTOU_VIOLATION: Verification script/config was modified during execution "
+                f"({violation_summary}). Result invalidated even though exit_code={res.exit_code}."
+            )
+            res.passed = False
+            res.stderr = f"{res.stderr}\n{toctou_msg}".strip() if res.stderr else toctou_msg
+            self.events.emit(
+                EventType.LOG,
+                f"[{log_prefix} TOCTOU VIOLATION Phase {phase_id}] `{cmd}` -> {toctou_msg}",
+                data={"phase_id": phase_id, "command": cmd, "violations": toctou_violations},
+                level="error",
+            )
+            return res
+
         fp_after = self.compute_worktree_fingerprint()
         if cacheable and fp_after == fp_before:
             cache.record_command(
@@ -944,6 +988,49 @@ class VerificationManager:
         results: List[VerificationCommandResult] = []
         all_passed = True
         allowlist = list(self.config.allowed_commands) + clean_cmds
+
+        manifest = self._get_verification_manifest()
+        pre_ok, manifest_violations = manifest.verify_phase_pre_run(phase_id, clean_cmds)
+        if not pre_ok:
+            summary_items = [
+                f"{v.get('code')}:{v.get('path') or v.get('phase_id', '')}"
+                for v in manifest_violations
+            ]
+            err_msg = (
+                "VERIFICATION_MANIFEST_TAMPERED: Pinned verification definition or script failed integrity "
+                f"check before execution ({'; '.join(summary_items)}). Refusing to trust verification."
+            )
+            results.append(
+                VerificationCommandResult(
+                    command="manifest:integrity_check",
+                    exit_code=-1,
+                    passed=False,
+                    stdout="",
+                    stderr=err_msg,
+                    duration_s=0.0,
+                )
+            )
+            suite = VerificationSuiteResult(
+                phase_id=phase_id,
+                status="failed",
+                worktree_fingerprint=fp,
+                command_results=results,
+                manual_approved=False,
+            )
+            self.last_suite_result = suite
+            self.events.emit(
+                EventType.LOG,
+                f"[VERIFY TAMPER BLOCKED Phase {phase_id}] {err_msg}",
+                data={"phase_id": phase_id, "violations": manifest_violations},
+                level="error",
+            )
+            self.events.emit(
+                EventType.VERIFICATION_RESULT,
+                f"Phase {phase_id} verification FAILED (manifest integrity violation).",
+                data=suite.to_dict(),
+                level="error",
+            )
+            return suite
 
         for cmd in clean_cmds:
             res = self._run_command_with_cache(

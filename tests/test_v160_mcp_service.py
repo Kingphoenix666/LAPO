@@ -74,7 +74,7 @@ def _seed_workspace(ws: Path) -> RuntimeConfig:
 
 class TestV160McpService(unittest.TestCase):
     def test_version_and_python_requirement_preserved(self) -> None:
-        self.assertEqual(lapo.__version__, "1.6.4")
+        self.assertEqual(lapo.__version__, "1.6.5")
         self.assertEqual(LAPO_MCP_CONTRACT_VERSION, "1.0")
         pyproject = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
         self.assertIn('requires-python = ">=3.10"', pyproject)
@@ -104,7 +104,7 @@ class TestV160McpService(unittest.TestCase):
             svc = LapoMcpService(ws)
             st = svc.get_status()
             self.assertFalse(st["orchestrator_initialized"])
-            self.assertEqual(st["lapo_version"], "1.6.4")
+            self.assertEqual(st["lapo_version"], "1.6.5")
             self.assertFalse(st["mcp_policy"]["write_tools_enabled"])
             self.assertFalse(svc.get_phase_plan()["exists"])
             self.assertEqual(svc.list_locks()["locked_count"], 0)
